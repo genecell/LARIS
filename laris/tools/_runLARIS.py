@@ -22,6 +22,89 @@ from ..preprocessing._io import (
 )
 
 
+_UNMASKED_PVALUE_ERROR = (
+    "These LR scores were computed with "
+    "prepareLRInteraction(mask_unexpressed=False). runLARIS's P values are "
+    "defined for the masked score: the matched-gene null is built from "
+    "masked pseudo-pair profiles, so an unmasked score would be compared "
+    "with unlike quantities. Compute the scores with the default "
+    "mask_unexpressed=True for runLARIS and keep the unmasked map for "
+    "display, or pass calculate_pvalues=False to get scores without P "
+    "values.")
+
+_LEGACY_NULL_WARNING = (
+    "runLARIS was called without background=, so the P values below come "
+    "from the legacy sampled null, not from the matched-gene test that the "
+    "LARIS tutorials and manuscript describe; the two can call very "
+    "different interactions. For the documented test, build the background "
+    "once and reuse it:\n"
+    "    bg = la.tl.prepareLRBackground(data, lr_df)\n"
+    "    la.tl.runLARIS(lr_data, data, ..., background=bg)\n"
+    "or pass background='auto' to have runLARIS build it (slower: it is "
+    "rebuilt on every call). Pass background='legacy' to keep the legacy "
+    "test and silence this warning. A future major version will make "
+    "background='auto' the default.")
+
+# background='auto' warns when the genes outside the LR database number
+# fewer than this many times the matched genes per side (k): at 5 a matched
+# set spans a fifth of all comparison genes (500 genes at k = 100)
+_AUTO_BACKGROUND_MIN_GENES_PER_K = 5
+
+
+def _lr_scores_unmasked(diffusion) -> bool:
+    """True if the LR scores were computed with mask_unexpressed=False."""
+    return bool(diffusion) and not bool(diffusion.get('mask_unexpressed', True))
+
+
+def _auto_background(data, lr_adata, *, use_rep, n_nearest_neighbors, sigma,
+                     use_rep_spatial, number_nearest_neighbors, section_key):
+    """Build the matched-gene background inside runLARIS (background='auto').
+
+    Equivalent to ``prepareLRBackground(data, lr_df, ...)`` with the LR pairs
+    of ``lr_adata``, the diffusion graph that ``prepareLRInteraction``
+    recorded on it (or runLARIS's own cell-type graph settings for LR
+    objects that carry no record) and the spatial-specificity graph of this
+    runLARIS call; every other argument keeps its default."""
+    names = [str(n) for n in lr_adata.var_names]
+    lr_df = pd.DataFrame({'ligand': [n.split('::')[0] for n in names],
+                          'receptor': [n.split('::', 1)[1] for n in names]})
+    rec = lr_adata.uns.get('laris_diffusion') or {}
+    kwargs = dict(
+        number_nearest_neighbors=int(rec.get('number_nearest_neighbors',
+                                             number_nearest_neighbors)),
+        use_rep_spatial=str(rec.get('use_rep_spatial', use_rep_spatial)),
+        sigma=rec.get('sigma', 'adaptive'),
+        section_key=rec.get('section_key', section_key),
+        use_rep_gsp=use_rep,
+        n_nearest_neighbors_gsp=n_nearest_neighbors,
+        sigma_gsp=sigma,
+    )
+    print("\n--- Building the matched-gene background (background='auto') ---")
+    print("  This is rebuilt on every call and usually takes far longer than")
+    print("  the rest of runLARIS. To build it once and reuse it:")
+    print("      bg = la.tl.prepareLRBackground(data, lr_df)")
+    print("      la.tl.runLARIS(lr_data, data, ..., background=bg)")
+    bg = _background.prepareLRBackground(data, lr_df, **kwargs)
+
+    # A targeted gene panel may not hold enough comparison genes.
+    k = int(bg.params.get('n_matched_genes', 0) or 0)
+    lr_genes = pd.Index(lr_df['ligand']).union(pd.Index(lr_df['receptor']))
+    n_other = int((~pd.Index(bg.gene_index).isin(lr_genes)).sum())
+    if k and n_other < _AUTO_BACKGROUND_MIN_GENES_PER_K * k:
+        n_edge = len(getattr(bg, 'edge_genes', None) or ())
+        warnings.warn(
+            f"background='auto': only {n_other:,} genes outside the LR "
+            f"database are available as comparison genes, and every ligand "
+            f"and receptor is matched to up to {k} of them. On a gene panel "
+            "this small the matched genes cannot resemble each LR gene "
+            f"closely ({n_edge:,} of {len(lr_genes):,} LR genes have a "
+            "truncated matched set). Inspect the null_size, null_support "
+            "and edge_limited columns of the results before relying on the "
+            "P values.",
+            UserWarning, stacklevel=3)
+    return bg
+
+
 def _check_background_graph(background, use_rep, n_nearest_neighbors, sigma,
                             section_key, diffusion=None) -> None:
     """The background must be built on the graphs the observed scores use,
@@ -39,6 +122,8 @@ def _check_background_graph(background, use_rep, n_nearest_neighbors, sigma,
       background tables.
 
     A mismatch makes every P value compare unlike quantities."""
+    if _lr_scores_unmasked(diffusion):
+        raise ValueError(_UNMASKED_PVALUE_ERROR)
     p = getattr(background, 'params', None) or {}
 
     def same(a, b):
@@ -148,8 +233,11 @@ def runLARIS(
        expression specificity and spatial co-localization to identify which sender-
        receiver cell type pairs are communicating via which LR pairs
 
-    3. **Statistical Testing**: Optional permutation-based P values with FDR correction
-       to identify statistically significant interactions
+    3. **Statistical Testing**: P values with FDR correction for the cell
+       type-specific scores. The documented test compares every LR pair with
+       expression-matched gene pairs and needs ``background=`` (an
+       ``LRBackground`` from :func:`prepareLRBackground`, or ``'auto'``).
+       Without it an older sampled test runs, and a warning says so.
 
     Parameters
     ----------
@@ -204,6 +292,12 @@ def runLARIS(
         parameter for cell type specificity.
         (Changed from 1 to 0.25 in v0.10.0; pass mu=1 to reproduce pre-0.10
         results.)
+
+        With the default 0.25 only a quarter of the random-graph expectation
+        is removed, so a pair keeps most of its score when the cells'
+        positions carry no information (on a tonsil dataset the median score
+        fell by 9% after all coordinates were permuted). The score ranks
+        pairs; it is not a test of spatial structure on its own.
 
     sigma : float or 'adaptive', default='adaptive'
         Bandwidth of the exponential kernel converting spatial k-NN distances
@@ -265,7 +359,9 @@ def runLARIS(
             - 'Rank': Rank (0 = highest scoring)
 
             Index: LR pair names ("ligand::receptor")
-            Sorted by score (descending)
+            Sorted stably with pairs meeting ``n_cells_expressed_threshold``
+            first, then by ``score`` (descending) within each tier, breaking
+            exact ties by LR pair name (ascending).
 
         If `by_celltype=True`:
             Tuple of (laris_lr, celltype_results) where:
@@ -280,7 +376,9 @@ def runLARIS(
               - 'ligand': Ligand gene name
               - 'receptor': Receptor gene name
               - 'interaction_name': "ligand::receptor"
-              - 'interaction_score': Integrated LARIS score
+              - 'interaction_score': Integrated LARIS score. It is
+                relative to the LR pairs of the run (see ``rescale``):
+                compare scores within one run only.
               - 'p_value': P value (if calculate_pvalues=True). With
                 ``background=``, the exact tail of the row's score among
                 its expression-matched pseudo-pairs in the same
@@ -454,6 +552,17 @@ def runLARIS(
         by dividing scores by their respective factors. Because the factor
         varies between runs (and with subsampling), never compare or subtract
         rescaled ``interaction_score`` values across runs directly.
+
+        More generally, ``interaction_score`` is relative to the set of LR
+        pairs in a run. Three steps use that set: the co-localization
+        factor of each sender-receiver pair is normalised over the run's LR
+        pairs; with ``specificity_reference='lr'`` cell type specificity is
+        normalised over the run's ligand and receptor genes; and the
+        rescaling uses the run's top scores. Adding or removing pairs
+        therefore changes the scores of the pairs that stay, whatever
+        ``rescale`` and ``specificity_reference`` are set to. Compare
+        scores within one run; across runs or conditions use
+        :func:`compareLARIS`.
     cosg_backend : {'auto', 'memory', 'stream'}, default='auto'
         How to compute cell type specificity. 'stream' reads the expression
         in chunks from a cytome via ``cosg.run_cosg_cytome``, so no
@@ -468,8 +577,10 @@ def runLARIS(
         the reference set matters. 'lr' uses the ligand/receptor genes,
         which makes results independent of whatever *other* genes are in
         the object - subsetting to highly variable genes changes nothing.
-        'all' uses every gene, which instead makes results independent of
-        which LR database you look up. Gene rankings within a cell type are
+        'all' uses every gene, which instead makes this term independent of
+        which LR database you look up (the co-localization factor and the
+        rescaling still depend on the pairs in the run; see ``rescale``).
+        Gene rankings within a cell type are
         identical either way (the transform is monotone); what changes is
         the relative scale between cell types, and therefore the ranking of
         sender-receiver pairs. 'lr' is the default and matches the
@@ -485,15 +596,33 @@ def runLARIS(
         randomised background, and the cell-type co-localization step - is
         built independently within each section (GitHub issue #8). Pass the
         same column to :func:`prepareLRInteraction`.
-    background : LRBackground, optional
-        From :func:`prepareLRBackground`, built on the same cells and graph
-        settings. With ``calculate_pvalues=True`` it gives every LR pair
-        an exact P value against its expression-matched null (the
-        factorized matched-gene test): ``p_value``, ``p_value_fdr`` and the
-        diagnostic columns described under Returns. Its diffusion and
-        spatial-specificity graphs must be the ones the LR scores and this
-        call use; a mismatch raises before any work. Without it, P values
-        come from the legacy permutation path.
+    background : LRBackground, 'auto', 'legacy' or None, default=None
+        Which null the cell-type P values use.
+
+        - An ``LRBackground`` from :func:`prepareLRBackground`, built on the
+          same cells and graph settings: with ``calculate_pvalues=True``
+          every LR pair gets an exact P value against its
+          expression-matched null (the factorized matched-gene test, the
+          one the tutorials and the manuscript describe): ``p_value``,
+          ``p_value_fdr`` and the diagnostic columns described under
+          Returns. Its diffusion and spatial-specificity graphs must be the
+          ones the LR scores and this call use; a mismatch raises before
+          any work. Build it once and reuse it across calls: it does not
+          depend on ``groupby``, ``mu`` or ``spatial_weight``.
+        - ``'auto'``: runLARIS builds that background itself, with the LR
+          pairs of ``lr_data``, the graph settings recorded on it and the
+          defaults of :func:`prepareLRBackground`. Convenient for a single
+          call; it is rebuilt every time, which costs far more time and
+          memory than the rest of runLARIS. Needs ``data``. (Added after
+          v0.15.0.)
+        - ``None`` (the default) or ``'legacy'``: the older test, which
+          samples comparison pairs. ``None`` warns that this is not the
+          documented test; ``'legacy'`` chooses it without the warning. A
+          future major version will make ``'auto'`` the default.
+
+        The null that was used is recorded in
+        ``celltype_results.attrs['laris_null']``: 'matched-gene', 'legacy',
+        or 'none' when no P values were computed.
     min_null_support : int or 'auto', default='auto'
         With ``background=``: within each sender-receiver pair,
         Benjamini-Hochberg covers every LR pair whose matched-gene null has
@@ -557,14 +686,15 @@ def runLARIS(
 
     **Example 2: Full analysis with cell type-specific scores**
 
-    >>> # Full LARIS analysis with cell types
+    >>> # Full LARIS analysis with cell types and the matched-gene test
+    >>> bg = la.tl.prepareLRBackground(adata, lr_df)
     >>> laris_lr, celltype_results = la.tl.runLARIS(
     ...     lr_adata,
     ...     adata,
     ...     by_celltype=True,
     ...     groupby='cell_type',
     ...     calculate_pvalues=True,
-    ...     n_permutations=5000
+    ...     background=bg
     ... )
     >>> 
     >>> # Filter for significant interactions
@@ -583,12 +713,13 @@ def runLARIS(
     ...     calculate_pvalues=False  # Much faster!
     ... )
 
-    **Example 4: Conservative testing for sparse data**
+    **Example 4: The legacy sampled test, with conservative settings**
 
     >>> laris_lr, celltype_results = la.tl.runLARIS(
     ...     lr_adata,
     ...     adata,
     ...     by_celltype=True,
+    ...     background='legacy',          # the older test, chosen explicitly
     ...     use_conditional_pvalue=True,  # Robust for sparse data
     ...     n_permutations=5000,
     ...     prefilter_fdr=True,
@@ -623,6 +754,29 @@ def runLARIS(
     # The LR scores may arrive as an AnnData or as an LR cytome written by
     # prepareLRInteraction(return_type='cytome').
     lr_adata = _ensure_lr_anndata(lr_data)
+
+    # The significance tests are defined for the masked score only.
+    lr_unmasked = _lr_scores_unmasked(lr_adata.uns.get('laris_diffusion'))
+    if lr_unmasked and by_celltype and calculate_pvalues:
+        raise ValueError(_UNMASKED_PVALUE_ERROR)
+    if lr_unmasked:
+        warnings.warn(
+            "These LR scores were computed with mask_unexpressed=False. "
+            "runLARIS's scores are defined for the masked score, so the "
+            "values returned here are not the documented LARIS scores.",
+            UserWarning, stacklevel=2)
+
+    # Which null the cell-type P values use (None = 'legacy' with a warning).
+    if isinstance(background, str) and background not in ('auto', 'legacy'):
+        raise ValueError(
+            "background must be an LRBackground from prepareLRBackground, "
+            f"'auto', 'legacy' or None, got {background!r}")
+    wants_pvalues = bool(by_celltype and calculate_pvalues)
+    if background is None and wants_pvalues:
+        warnings.warn(_LEGACY_NULL_WARNING, UserWarning, stacklevel=2)
+    auto_background = isinstance(background, str) and background == 'auto'
+    if isinstance(background, str):
+        background = None      # 'legacy' stays None; 'auto' is built below
 
     # Cell type specificity is the only step that touches the expression
     # object. When it is a cytome we can hand it to COSG's streaming reader
@@ -664,6 +818,14 @@ def runLARIS(
     # 1,024 calls against 817 in memory on 10,000 Xenium cells).
     # specificity_reference='all' normalises over every gene, so it needs
     # them all.
+    if auto_background and wants_pvalues:
+        background = _auto_background(
+            data, lr_adata, use_rep=use_rep,
+            n_nearest_neighbors=n_nearest_neighbors, sigma=sigma,
+            use_rep_spatial=use_rep_spatial,
+            number_nearest_neighbors=number_nearest_neighbors,
+            section_key=section_key)
+
     cytome_source = data if stream_cosg else None
     if stream_cosg:
         adata = None
@@ -769,8 +931,13 @@ def runLARIS(
     else:
         _m1 = _X_pairs.mean(axis=0)
         _m2 = (_X_pairs ** 2).mean(axis=0)
+    _k_eff = (
+        float(cellxcell.nnz) / max(float(lr_adata.n_obs), 1.0)
+        if cellxcell.nnz != lr_adata.n_obs * n_nearest_neighbors
+        else n_nearest_neighbors
+    )
     _R = lr_adata.n_obs * _background._expected_row_sq_sum(
-        cellxcell.data, n_nearest_neighbors)
+        cellxcell.data, _k_eff)
     random_gsp = _background._analytic_random_gsp(
         _m1, _m2, lr_adata.n_obs, _R)
 
@@ -804,7 +971,6 @@ def runLARIS(
     
     n_cells_expressed = lr_var['n_cells_by_counts'].values.copy()
     spatial_specificity = lr_var['LR_SpatialSpecificity'].values.copy()
-    gsp_score_for_ranking = spatial_specificity.copy()
 
     # Penalize LR pairs with low cell counts IN THE RANKING. A float
     # threshold in (0, 1) is interpreted as a fraction of the number of
@@ -815,9 +981,12 @@ def runLARIS(
         ))
     else:
         cells_expressed_cutoff = int(n_cells_expressed_threshold)
-    min_score = np.min(gsp_score_for_ranking)
     low_count_mask = n_cells_expressed < cells_expressed_cutoff
-    gsp_score_for_ranking[low_count_mask] = min_score - 0.001
+    pair_names_arr = np.asarray(lr_var.index.values, dtype=str)
+    neg_score = np.where(np.isnan(spatial_specificity), np.inf, -spatial_specificity)
+    # Stable two-tier ordering: pairs passing n_cells_expressed_threshold first,
+    # then descending actual score, then ascending pair name for exact ties.
+    full_order = np.lexsort((pair_names_arr, neg_score, low_count_mask.astype(np.int8)))
 
     def _lr_table(indices):
         names = lr_var.index.values[indices]
@@ -837,14 +1006,14 @@ def runLARIS(
         return table
 
     # Select top N LR pairs (what is returned)
-    top_indices = _utils._select_top_n(gsp_score_for_ranking, n_top_lr)
+    n_keep = min(int(n_top_lr), len(full_order))
+    top_indices = full_order[:n_keep]
     laris_lr = _lr_table(top_indices)
     # With p-values every pair is tested, whatever n_top_lr: choosing pairs
     # by their own spatial specificity before testing selects on the
     # outcome. n_top_lr then only restricts the returned tables.
-    if calculate_pvalues and len(top_indices) < len(gsp_score_for_ranking):
-        laris_lr_tested = _lr_table(_utils._select_top_n(
-            gsp_score_for_ranking, len(gsp_score_for_ranking)))
+    if calculate_pvalues and len(top_indices) < len(full_order):
+        laris_lr_tested = _lr_table(full_order)
     else:
         laris_lr_tested = laris_lr
 
@@ -920,6 +1089,12 @@ def runLARIS(
             min_null_support=min_null_support,
             sort_by=sort_by,
         )
+        # which null the P values come from: 'matched-gene' (background=),
+        # 'legacy' (the sampled test) or 'none' (calculate_pvalues=False)
+        celltype_results.attrs['laris_null'] = (
+            'none' if not calculate_pvalues
+            else 'matched-gene' if background is not None
+            else 'legacy')
         if len(laris_lr_tested) > len(laris_lr):
             # tested (and FDR-adjusted) over every pair; report the top ones
             _attrs = dict(celltype_results.attrs)
@@ -938,6 +1113,9 @@ def runLARIS(
         if calculate_pvalues:
             n_sig = (celltype_results['p_value_fdr'] < 0.05).sum()
             print(f"  - Significant interactions (FDR < 0.05): {n_sig:,}")
+            print("  - Null used for the P values: " + (
+                "matched genes (background)" if background is not None
+                else "legacy sampled test (no background)"))
         
         return laris_lr, celltype_results
     

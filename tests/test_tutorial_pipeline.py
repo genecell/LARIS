@@ -197,8 +197,19 @@ class TestRunLARIS:
             assert col in laris_lr.columns
 
     def test_laris_lr_sorted_descending(self, laris_lr):
-        scores = laris_lr["score"].values
-        assert np.all(scores[:-1] >= scores[1:])
+        # Two-tier deterministic ordering: pairs meeting n_cells_expressed_threshold (100)
+        # come first, then below-threshold pairs; each tier is descending by score, with
+        # exact score ties broken ascending by pair name.
+        low = (laris_lr["n_cells_expressed"].values < 100).astype(np.int8)
+        assert np.all(low[:-1] <= low[1:])
+        for tier in (0, 1):
+            sub = laris_lr.loc[low == tier]
+            if len(sub) > 1:
+                s = sub["score"].values
+                assert np.all(s[:-1] >= s[1:])
+                eq = np.flatnonzero(s[:-1] == s[1:])
+                names = sub.index.values.astype(str)
+                assert np.all(names[eq] <= names[eq + 1])
 
     def test_res_LARIS_is_dataframe(self, res_LARIS):
         assert isinstance(res_LARIS, pd.DataFrame)

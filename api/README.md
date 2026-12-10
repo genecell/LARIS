@@ -20,6 +20,8 @@ LR scores, the matched-gene background and exact P values, cross-condition compa
 | [`runLARIS`](tl.md#runlaris) | Identify spatially-specific ligand-receptor interactions using LARIS algorithm. |
 | [`compareLARIS`](tl.md#comparelaris) | Compare LARIS cell-cell communication results across conditions. |
 | [`compareLARISMatched`](tl.md#comparelarismatched) | Compare conditions on cell-level LR scores at matched cell states. |
+| [`compareLARISCounts`](tl.md#comparelariscounts) | Differential ligand-receptor testing on raw spatial counts via QL-NB GLM. |
+| [`BothComparisons`](tl.md#bothcomparisons) | Result container returned by `compareLARISCounts` for `estimand='both'`. |
 | [`combineComparisons`](tl.md#combinecomparisons) | Combine two comparison tables into one p-value per interaction. |
 | [`buildJointEmbedding`](tl.md#buildjointembedding) | Build a joint expression embedding across samples, in `obsm[key_added]`. |
 | `readCytome` | Same function as [`la.pp.readCytome`](pp.md#readcytome). |

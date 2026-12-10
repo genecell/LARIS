@@ -1,0 +1,88 @@
+name: CI tests
+
+on:
+  push:
+    branches: [master, "feat/**", "fix/**", "release/**"]
+  pull_request:
+
+jobs:
+  test:
+    name: pytest (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.11"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install maturin pytest numpydoc
+
+      - name: Build, verify, and install compiled wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          maturin build --release --locked --interpreter python --out dist
+          python - <<'EOF'
+          import glob, sys, zipfile
+          wheels = glob.glob("dist/*.whl")
+          if not wheels:
+              sys.exit("::error::no wheel was produced")
+          for whl in wheels:
+              names = zipfile.ZipFile(whl).namelist()
+              ext = [n for n in names
+                     if n.startswith("laris/_laris") and n.endswith((".so", ".pyd"))]
+              if not ext:
+                  sys.exit(f"::error::{whl} is missing the compiled laris._laris extension")
+              leaked = [n for n in names
+                        if n.startswith(("target/", "docs/", "tutorials/",
+                                         "analysis/", "releases/", "api/",
+                                         "tools/", "tests/"))]
+              if leaked:
+                  sys.exit(f"::error::{whl} contains non-package files: {leaked[:5]}")
+              print(f"{whl}: {ext[0]}, {len(names)} entries, clean")
+          EOF
+          pip install --force-reinstall dist/*.whl
+          cd "$RUNNER_TEMP"
+          python - <<'EOF'
+          import os, laris, laris._laris as m
+          ws = os.path.realpath(os.environ.get("GITHUB_WORKSPACE", ""))
+          pkg = os.path.realpath(laris.__file__)
+          ext = os.path.realpath(m.__file__)
+          assert not ws or not pkg.startswith(ws + os.sep), f"Shadowed by source tree: {pkg}"
+          print(f"laris {laris.__version__}: {pkg} | ext: {ext}")
+          EOF
+
+      - name: Run test suite against installed wheel
+        shell: bash
+        env:
+          OMP_NUM_THREADS: "2"
+          OPENBLAS_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+          NUMBA_NUM_THREADS: "2"
+          RAYON_NUM_THREADS: "2"
+        run: |
+          set -euo pipefail
+          TEST_DIR="$RUNNER_TEMP/ci_test"
+          rm -rf "$TEST_DIR"
+          mkdir -p "$TEST_DIR"
+          cp -R tests api tools pyproject.toml "$TEST_DIR/"
+          cd "$TEST_DIR"
+          pytest -q -rsf tests

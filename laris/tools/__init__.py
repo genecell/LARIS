@@ -17,6 +17,7 @@ from ._background import (prepareLRBackground, LRBackground,
 from ._runLARIS import runLARIS
 from ._compareLARIS import compareLARIS, combineComparisons
 from ._compareMatched import compareLARISMatched
+from ._compareCounts import compareLARISCounts, BothComparisons
 from ._embedding import buildJointEmbedding
 
 # Backwards compatibility: readCytome moved to laris.pp (it is a reader,
@@ -34,6 +35,8 @@ __all__ = [
     'runLARIS',
     'compareLARIS',
     'compareLARISMatched',   # alias entry; compareLARIS(AnnData) is canonical
+    'compareLARISCounts',
+    'BothComparisons',
     'combineComparisons',
     'buildJointEmbedding',
     'readCytome',      # deprecated alias of laris.pp.readCytome

@@ -558,27 +558,39 @@ class _LRCytomeWriter:
         if self._spatial_uns:
             _copy_spatial_images(self._spatial_uns, self.ds)
 
-        _write_diffusion_record(self.ds, self._diffusion)
+        stored = _write_diffusion_record(self.ds, self._diffusion)
         self.ds.close()
+        if (self._diffusion and not stored
+                and not self._diffusion.get('mask_unexpressed', True)):
+            # runLARIS must be able to tell an unmasked map from the LARIS
+            # score: its P values are defined for the masked score only.
+            Path(self.path).unlink(missing_ok=True)
+            raise RuntimeError(
+                "prepareLRInteraction(mask_unexpressed=False): this cytome "
+                "version cannot record the setting with the scores, so the "
+                "output was not kept. Use return_type='anndata', or update "
+                "cytome.")
         return self.path
 
 
 DIFFUSION_KEY = 'laris_diffusion'
 
 
-def _write_diffusion_record(ds, record) -> None:
+def _write_diffusion_record(ds, record) -> bool:
     """Store prepareLRInteraction's diffusion settings in the cytome's
     metadata (best effort: a cytome without a metadata store just lacks the
-    record, and runLARIS then skips the early check)."""
+    record, and runLARIS then skips the early check). Returns whether the
+    record was stored."""
     if not record:
-        return
+        return False
     store = getattr(ds, 'metadata', None)
     if store is None:
-        return
+        return False
     try:
         store[DIFFUSION_KEY] = dict(record)
     except Exception:
-        pass
+        return False
+    return True
 
 
 def _read_diffusion_record(ds):

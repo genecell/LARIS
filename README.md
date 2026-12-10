@@ -20,7 +20,7 @@ LARIS is a Python package for analyzing ligand-receptor interactions in spatial 
   expression-matched null (gene pairs of matched abundance in the same
   sender-receiver context), with no permutation sampling; the FDR is
   controlled within each sender-receiver pair
-- **Cross-condition analysis**: Compare interactions across conditions with subject-level statistics and two validated estimators
+- **Cross-condition analysis**: Compare interactions across conditions with subject-level statistics: score-level `la.tl.compareLARIS` and count-based quasi-likelihood NB testing via `la.tl.compareLARISCounts` (total rate `U` and spatial-niche state-matched `M` estimands, all-pairs robust non-LR normalization `rTMM` [with exact `edgeR` `TMM` opt-in], exact adaptive Poisson divisor, and mixture empirical-Bayes variance moderation)
 
 ### Documentation
 

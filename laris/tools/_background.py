@@ -815,7 +815,8 @@ def _build_tables(adata, Xg, n_cells, number_nearest_neighbors,
     # profiles reconstructed from P/Q match the pipeline's columns
     knn = _utils._sectioned_kneighbors_graph(
         coords, n_neighbors=number_nearest_neighbors, sections=sections,
-        mode='distance', include_self=True)
+        mode='distance', include_self=True,
+        tie_breaker=np.asarray(adata.obs_names, dtype=str))
     knn = sp.csr_matrix(_utils._apply_knn_kernel(knn, sigma=sigma))
     # cells x genes, C-contiguous: every downstream consumer gathers
     # CELLS, and in this layout that is a contiguous row copy rather than

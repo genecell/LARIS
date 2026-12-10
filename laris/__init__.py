@@ -9,7 +9,7 @@ LARIS provides tools for:
 - Inferring cell-cell communications
 
 The package follows a modular structure:
-- laris.tl: Core analysis (prepareLRInteraction, runLARIS, compareLARIS)
+- laris.tl: Core analysis (prepareLRInteraction, runLARIS, compareLARIS, compareLARISCounts)
 - laris.pp: Readers and preprocessing (readCytome, spatialOffsetMultisample)
 - laris.pl: Plotting and visualization
 - laris.datasets: Bundled ligand-receptor databases
@@ -31,7 +31,7 @@ Example usage:
 Authors: Min Dai, Tivadar Török, Dawei Sun, et al.
 """
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 __author__ = "Min Dai, Tivadar Török, Dawei Sun, et al."
 
 # Import submodules

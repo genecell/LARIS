@@ -22,10 +22,10 @@ Example usage:
     >>> lr_adata = la.tl.prepareLRInteraction(adata, lr_df)
 """
 
-import math
-import warnings
+import math as _math
+import warnings as _warnings
 
-import numpy as np
+import numpy as _np
 
 # For backwards compatibility, expose utility functions from tools._utils
 from ._io import readCytome, readLRCytome
@@ -102,8 +102,8 @@ def spatialOffsetMultisample(
         )
 
     coords = adata.obsm[spatialKey].copy()
-    if not isinstance(coords, np.ndarray):
-        coords = np.array(coords)
+    if not isinstance(coords, _np.ndarray):
+        coords = _np.array(coords)
     ndim = coords.shape[1]
 
     samples = adata.obs[sampleKey].values
@@ -111,7 +111,7 @@ def spatialOffsetMultisample(
     n_samples = len(unique_samples)
 
     if n_samples < 2:
-        warnings.warn(
+        _warnings.warn(
             "spatialOffsetMultisample: only 1 sample found — no offsets applied.",
             UserWarning,
             stacklevel=2,
@@ -130,20 +130,20 @@ def spatialOffsetMultisample(
 
         # Diameter = max pairwise distance (approximated by range per axis)
         ranges = sample_coords.max(axis=0) - sample_coords.min(axis=0)
-        diameter = np.linalg.norm(ranges)
+        diameter = _np.linalg.norm(ranges)
         max_diameter = max(max_diameter, diameter)
 
     # Step 2: compute grid layout
     spacing = offsetFactor * max_diameter
     if gridNCols is None:
-        gridNCols = math.ceil(math.sqrt(n_samples))
+        gridNCols = _math.ceil(_math.sqrt(n_samples))
 
     # Step 3: apply offsets
     offset_info = {}
     for idx, sample in enumerate(unique_samples):
         row = idx // gridNCols
         col = idx % gridNCols
-        offset = np.zeros(ndim)
+        offset = _np.zeros(ndim)
         offset[0] = col * spacing
         offset[1] = row * spacing
 
@@ -177,6 +177,10 @@ __all__ = [
     'readLRCytome',
     'spatialOffsetMultisample',
 ]
+
+
+def __dir__():
+    return sorted(__all__)
 
 
 # ---------------------------------------------------------------------------

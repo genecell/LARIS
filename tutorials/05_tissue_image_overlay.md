@@ -75,6 +75,12 @@ lr_data: 109,709 cells x 1,154 LR pairs
 166,176 sender-receiver-LR rows; 519 at FDR<0.05
 ```
 
+This call passes no `background=`, so its P values come from the older
+sampled test, and `runLARIS` now warns about that. This tutorial uses
+the results only to choose pairs to draw. For P values you intend to
+report, build a background first
+([tutorial 07](07_significance_and_background.md)).
+
 ## 3. Register the post-Xenium H&E
 
 The H&E is imaged after the run, so it sits in its own pixel frame

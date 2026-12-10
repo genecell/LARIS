@@ -607,12 +607,15 @@ class TestSparsityGuard:
                                logPseudocount=1e-8)
 
     def test_equivariant_floor_is_silent_at_any_sparsity(self, rng):
+        # S1a: the default is now 'sizefactor', which warns and falls back
+        # on tables this small; the 'auto' floor under test is named.
         for zero_fraction in (0.0, 0.9):
             results, cond_map, s2s = self._results(rng, zero_fraction)
             with warnings.catch_warnings():
                 warnings.simplefilter('error', UserWarning)
                 la.tl.compareLARIS(results, cond_map, referenceCondition='A',
-                                   sampleToSubject=s2s, level='lr')
+                                   sampleToSubject=s2s, level='lr',
+                                   logPseudocount='auto')
 
     def _scale_effect(self, rng, zero_fraction, **kwargs):
         results, cond_map, s2s = self._results(rng, zero_fraction)
@@ -696,8 +699,11 @@ class TestDetectionAndFisherRoute:
         assert row['pvalue'] == pytest.approx(2 / 252, rel=1e-9)
         assert row['pvalue'] == pytest.approx(row['pvalue_fisher'], rel=1e-12)
 
-    def test_partial_detection_stays_on_the_t(self, rng):
-        """3-of-5 vs 5-of-5 has real values in both groups; no routing."""
+    def test_partial_detection_routes_to_fisher(self, rng):
+        """3-of-5 vs 5-of-5: since S1a, a row not detected in every
+        subject is tested on detection counts (its missing subjects sit at
+        the floor, and depth decides detection). In 0.15.0 it stayed on
+        the moderated t."""
         results, cond_map, s2s = self._results(rng, alt_detection=3)
         def flip(fn_results):
             return fn_results
@@ -710,8 +716,8 @@ class TestDetectionAndFisherRoute:
                                        referenceCondition='A',
                                        sampleToSubject=s2s)
         row = lr_cmp[lr_cmp['interaction_name'] == 'L0::R0'].iloc[0]
-        assert row['test_method'] == 'moderated_t'
-        assert np.isfinite(row['pvalue_fisher'])   # still reported
+        assert row['test_method'] == 'fisher_detection'
+        assert row['pvalue'] == pytest.approx(row['pvalue_fisher'], rel=1e-12)
 
     def test_absent_everywhere_is_marked_not_detected(self, rng):
         results, cond_map, s2s = self._results(rng, alt_detection=0)
@@ -724,10 +730,23 @@ class TestDetectionAndFisherRoute:
         assert np.isnan(row['pvalue'])
 
     def test_fisher_p_enters_the_fdr(self, rng):
+        """With plain BH (discreteFilter='none') the Fisher P enters the
+        FDR. With the default Tarone pre-filter a 5/5 vs 0/5 row (smallest
+        attainable P 2/252) among hundreds of moderated-t rows misses
+        Tarone's alpha/K, so it is left out of the BH family: raw P kept,
+        FDR NaN."""
         results, cond_map, s2s = self._results(rng, alt_detection=5)
         lr_cmp, _ = la.tl.compareLARIS(results, cond_map,
                                        referenceCondition='A',
-                                       sampleToSubject=s2s)
+                                       sampleToSubject=s2s,
+                                       discreteFilter='none')
         row = lr_cmp[lr_cmp['interaction_name'] == 'L0::R0'].iloc[0]
         assert np.isfinite(row['pvalue_fdr'])
         assert row['pvalue_fdr'] >= row['pvalue']
+        lr_t, _ = la.tl.compareLARIS(results, cond_map,
+                                     referenceCondition='A',
+                                     sampleToSubject=s2s)
+        row = lr_t[lr_t['interaction_name'] == 'L0::R0'].iloc[0]
+        assert row['pvalue_min'] == pytest.approx(2 / 252, rel=1e-9)
+        assert np.isnan(row['pvalue_fdr'])
+        assert row['pvalue'] == pytest.approx(2 / 252, rel=1e-9)

@@ -94,12 +94,14 @@ def compareLARISMatched(
     use_rep: str = 'X_pca',
     n_anchors: int = 100,
     k_anchor: int = 10,
-    anchor_balance: bool = True,
+    anchor_balance: Union[bool, str] = True,
     logPseudocount: Union[str, float] = 'auto',
     minSubjectsObserved: int = 2,
     fdrMethod: str = 'fdr_bh',
     random_seed: int = 0,
     universe=None,
+    variancePrior: str = 'auto',
+    discreteFilter: str = 'tarone',
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
     Compare conditions on cell-level LR scores at matched cell states.
@@ -152,32 +154,63 @@ def compareLARISMatched(
         Cells of each subject averaged per anchor. Small values follow
         local structure; large values smooth toward the subject mean
         (``k_anchor -> n_cells`` degenerates to the unstandardised mean).
-    anchor_balance : bool, default=True
-        Fit the anchor k-means on an equal number of cells from each
-        condition. Without it the anchors follow pooled cell density, so
-        the larger condition's states dominate the matched effect - which
-        is what this estimator is meant to condition away. See
-        :func:`_anchor_points`.
+    anchor_balance : {'condition', 'subject', False}, default=True
+        ``True`` or ``'condition'``: fit the anchor k-means on an equal
+        number of cells from each condition. Without it the anchors follow
+        pooled cell density, so the larger condition's states dominate the
+        matched effect - which is what this estimator is meant to
+        condition away. ``'subject'``: an equal number of cells from each
+        subject, so that one large section does not place the anchors.
+        ``False``: pooled cells. See :func:`_anchor_points`.
     logPseudocount : 'auto' or float, default='auto'
         Passed to the per-sample centring; see :func:`compareLARIS`.
+        ``'sizefactor'`` (the compareLARIS default) is treated as 'auto'
+        here: size factors are defined on the aggregate tables.
     minSubjectsObserved : int, default=2
         Minimum subjects per condition for a testable contrast.
     fdrMethod : str, default='fdr_bh'
         Multiple-testing correction, over the tests actually performed.
     random_seed : int, default=0
-        Seed for the k-means anchors.
+        Seed for the k-means anchors and, with `anchor_balance`, for the
+        cell subsample they are fitted on. The calls depend on it, on the
+        order of the cells and, with `anchor_balance`, even on the names of
+        the conditions, whose sorted order sets the order of the draws. On
+        the colitis data there were 112 to 156 calls over six runs (four
+        seeds and two alternate cell orders); 76 of them were called in all
+        six runs, and most of the rest sat near the FDR threshold. Keep
+        these fixed, and report the calls that hold over several seeds.
     universe : sequence of str, optional
         Restrict testing and the FDR burden to these interaction names;
         the centring and profiles are still computed on the full data, so
         effect sizes do not change. See :func:`compareLARIS`.
+    variancePrior : {'auto', 'trend', 'constant'}, default='auto'
+        Prior for the moderated t. 'auto' (default) is the constant prior
+        on this path. 'trend' (limma ``eBayes(trend=TRUE)``) is not
+        recommended here and warns: profiles near the floor have
+        compressed variance, the trend gives them a small prior variance,
+        and their depth-driven shift becomes significant - on
+        wild-type-only knockout splits it called pairs in 2 of 10 null
+        splits (up to 34% of pairs at P < 0.05, all in the direction of the
+        depth difference), against 0 of 10 with the constant prior.
+    discreteFilter : {'tarone', 'none'}, default='tarone'
+        Before BH: Tarone's (1990) margin-only Bonferroni-attainability pre-filter
+        (Gilbert 2005, JRSS-C 54:143). The kept set depends only on
+        label-blind margins, so BH on it stays valid at any threshold. It
+        removes detection-test rows that cannot be called at small sample
+        sizes. Whenever a Fisher row's smallest attainable P is at most the
+        threshold (e.g. 4 v 4 or 6 v 3 subjects) it can also drop rows
+        that plain BH would call at a high rank; use
+        discreteFilter='none' for plain BH. The threshold used is the 5%
+        level.
 
     Returns
     -------
     (comparison, profiles) : tuple of pd.DataFrame
         `comparison` has one row per (comparison, LR pair) with
         ``log_diff`` (difference of mean anchor-standardised profiles),
-        ``pvalue`` (moderated t, or Fisher's exact on subject detection
-        counts when one condition never detects the pair),
+        ``pvalue`` (moderated t when every subject detects the pair in
+        its profile cells, otherwise Fisher's exact on subject detection
+        counts),
         ``pvalue_fdr``, subject and detection counts, and
         ``test_method``. `profiles` holds the per-subject standardised
         profiles (subjects x LR pairs) for inspection and plotting.
@@ -189,6 +222,23 @@ def compareLARISMatched(
     with strongly disjoint state distributions the profile leans on
     extrapolation. Inspect `profiles` and the embedding overlap before
     trusting fine effects in that situation.
+
+    **Depth.** This estimator is not protected against depth differences
+    between the groups. Each profile averages ``log(score + eps)`` over
+    cells, and a shallower subject has more cells at the floor, so its
+    profile sits lower even when a per-sample scale factor is removed
+    exactly. On wild-type-only knockout splits the median effect of the
+    tested pairs was ordered by the depth difference of the groups and
+    every P < 0.05 row of the worst splits went in its direction (none
+    reached FDR 0.05 under the constant prior; with variancePrior='trend',
+    2 of 10 splits did). In the colitis depth test described under
+    :func:`compareLARIS`, it made FDR calls in 40 of the 60 comparisons,
+    every call lower in the thinned group. In the healthy-against-inflamed
+    comparison, after the healthy mice were thinned to the inflamed depth,
+    none of the 140 pairs it had called lower in the inflamed mice was
+    called again, in any of four thinning draws. Compare depth between the
+    groups (counts or genes per cell, within cell types) before reading
+    effects that go in its direction.
     """
     from sklearn.neighbors import NearestNeighbors
 
@@ -212,6 +262,27 @@ def compareLARISMatched(
         )
     if subjectKey is None:
         subjectKey = sampleKey
+    if logPseudocount == 'sizefactor':
+        # Size factors are defined on the aggregate tables; the matched
+        # path keeps the per-sample equivariant floor in this version.
+        logPseudocount = 'auto'
+    if variancePrior not in ('auto', 'trend', 'constant'):
+        raise ValueError(f"variancePrior must be 'auto', 'trend' or "
+                         f"'constant', got {variancePrior!r}")
+    if discreteFilter not in ('tarone', 'none'):
+        raise ValueError(f"discreteFilter must be 'tarone' or 'none', got "
+                         f"{discreteFilter!r}")
+    if variancePrior == 'trend':
+        warnings.warn(
+            "variancePrior='trend' on the matched estimator is not "
+            "recommended: profiles near the floor have compressed variance, "
+            "the trend gives them a small prior variance, and depth-driven "
+            "shifts become calls. On wild-type-only knockout splits it "
+            "called pairs in 2 of 10 null splits (up to 34% of pairs at "
+            "P < 0.05, all in the direction of the depth difference), against "
+            "0 of 10 with the constant prior. Use variancePrior='auto' or "
+            "'constant'.", UserWarning)
+    prior_used = 'trend' if variancePrior == 'trend' else 'constant'
 
     condition = lr_data.obs[conditionKey].astype(str).to_numpy()
     sample = lr_data.obs[sampleKey].astype(str).to_numpy()
@@ -236,9 +307,19 @@ def compareLARISMatched(
     X = lr_data.X
     embedding = np.asarray(lr_data.obsm[use_rep])
 
-    anchors = _anchor_points(
-        embedding, n_anchors, random_seed,
-        balance_labels=(condition if anchor_balance else None))
+    if anchor_balance is True or anchor_balance == 'condition':
+        balance_labels = condition
+    elif anchor_balance == 'subject':
+        balance_labels = subject
+    elif anchor_balance is False or anchor_balance is None:
+        balance_labels = None
+    else:
+        raise ValueError(
+            f"anchor_balance must be 'condition' (or True), 'subject', or "
+            f"False/None; got {anchor_balance!r}"
+        )
+    anchors = _anchor_points(embedding, n_anchors, random_seed,
+                             balance_labels=balance_labels)
 
     # One profile per subject, from that subject's own cells only. Streamed:
     # only one subject's block is ever dense, so peak memory is the largest
@@ -262,7 +343,10 @@ def compareLARISMatched(
         nn = NearestNeighbors(n_neighbors=k).fit(embedding[rows])
         _, nbr = nn.kneighbors(anchors)
         profiles[subj] = centred[nbr].mean(axis=1).mean(axis=0)
-        detected[subj] = (block > 0).any(axis=0)
+        # Detection over the cells that enter the profile (S1a fix 4), not
+        # the whole subject: a pair seen only in cells no anchor reaches
+        # contributes nothing but the floor to the profile.
+        detected[subj] = (block[np.unique(nbr)] > 0).any(axis=0)
         del block, centred
     profiles = pd.DataFrame(profiles, index=lr_data.var_names).T
     detected = pd.DataFrame(detected, index=lr_data.var_names).T
@@ -298,7 +382,14 @@ def compareLARISMatched(
     for alt in [c for c in conditions if c != referenceCondition]:
         parts.append(_moderated_test_table(
             agg, ['interaction_name'], referenceCondition, alt,
-            minSubjectsObserved))
+            minSubjectsObserved, variance_prior=prior_used))
     comparison = pd.concat(parts, ignore_index=True)
-    comparison = _apply_fdr(comparison, group_col=None, fdrMethod=fdrMethod)
+    comparison = _apply_fdr(comparison, group_col=None, fdrMethod=fdrMethod,
+                            discrete_filter=discreteFilter, alpha=0.05)
+    comparison['variance_prior'] = prior_used
+    print(f"compareLARISMatched: variance prior {prior_used} "
+          f"(variancePrior={variancePrior!r}); discreteFilter="
+          f"{discreteFilter!r}; {int((comparison['pvalue_fdr'] < 0.05).sum())} "
+          f"of {int(comparison['pvalue'].notna().sum())} tested pairs at "
+          f"FDR < 0.05")
     return comparison, profiles

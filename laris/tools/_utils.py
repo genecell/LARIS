@@ -20,12 +20,13 @@ import numpy as np
 import anndata as ad
 import scipy.sparse as sp
 from scipy.sparse import csr_matrix, issparse
+from scipy.spatial import cKDTree
 from sklearn.neighbors import kneighbors_graph
 from sklearn.preprocessing import normalize
 from sklearn.metrics.pairwise import cosine_similarity
 import cosg
 import warnings
-from typing import Optional, Union, List, Tuple
+from typing import Optional, Sequence, Union, List, Tuple
 from tqdm.auto import tqdm
 from statsmodels.stats.multitest import multipletests
 from sklearn.neighbors import KDTree
@@ -150,7 +151,7 @@ def _apply_knn_kernel(
         bandwidth = float(sigma)
         if bandwidth <= 0:
             raise ValueError(f"sigma must be positive, got {sigma!r}")
-    cellxcell.data = 1 / np.exp(cellxcell.data / bandwidth)
+    cellxcell.data = np.exp(-cellxcell.data / bandwidth)
     return cellxcell
 
 
@@ -430,13 +431,478 @@ def _resolve_sections(obj, section_key, n_obs):
     return labels
 
 
+def _canonical_coord_order(
+    coords: np.ndarray,
+    tie_breaker: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Return deterministic lexicographic ordering by spatial coordinates.
+
+    Orders rows primarily by ``(x, y[, z, ...])`` in ``float64`` after
+    normalising signed zeros (``-0.0 -> +0.0``), so distance ties on exact
+    square or hexagonal lattices (e.g. Visium) break strictly by geometry
+    rather than input row order or cell barcodes. When two cells share
+    bitwise-identical coordinates, optional ``tie_breaker`` (typically
+    ``obs_names``) breaks ties deterministically; otherwise ``np.lexsort``
+    preserves relative input order.
+    """
+    pts = np.asarray(coords, dtype=np.float64)
+    n = pts.shape[0]
+    if n <= 1:
+        return np.arange(n, dtype=np.int64)
+    if pts.ndim == 1:
+        pts = pts[:, None]
+    pts = np.where(pts == 0.0, 0.0, pts)
+    keys = [pts[:, j] for j in range(pts.shape[1] - 1, -1, -1)]
+    if tie_breaker is not None:
+        tb = np.asarray(tie_breaker)
+        if tb.shape[0] != n:
+            raise ValueError(
+                f"tie_breaker length ({tb.shape[0]}) != n_obs ({n})."
+            )
+        keys = [tb] + keys
+    return np.lexsort(tuple(keys)).astype(np.int64, copy=False)
+
+
+def _knn_canonical(
+    pts: np.ndarray,
+    n_neighbors: int,
+    mode: str = 'distance',
+    include_self: bool = False,
+    tie_breaker: Optional[np.ndarray] = None,
+    tie_rtol: float = 1e-7,
+    return_tied_count: bool = False,
+) -> Union[sp.csr_matrix, Tuple[sp.csr_matrix, int]]:
+    """Build a distance-pure whole-shell k-NN graph invariant under all rigid motions.
+
+    When a spot's ``k``-th neighbour falls inside a tied distance shell
+    (candidates within relative tolerance ``tie_rtol``, default ``1e-7``, of
+    the ``k``-th distance — e.g. a 12-spot ring on a Visium hexagonal lattice,
+    an 8-spot ring on a square Visium HD lattice, mirror pairs, or stacked
+    duplicate coordinates), the tied shell is treated as one indivisible
+    geometric unit: kept whole if at least half of it is needed to reach
+    ``n_neighbors`` (or if dropping it would leave zero non-self neighbours),
+    and dropped whole otherwise. Because the neighbour set depends strictly on
+    pairwise Euclidean distances, the graph is invariant to row permutations,
+    cell renaming, translations, positive scalings, reflections, axis swaps,
+    and arbitrary rotations (``E(d)``).
+
+    Explicit ``0.0`` self-distances are preserved in ``CSR`` format when
+    ``mode='distance'`` and ``include_self=True``.
+    """
+    pts_arr = np.asarray(pts, dtype=np.float64)
+    if pts_arr.ndim == 1:
+        pts_arr = pts_arr[:, None]
+    n = int(pts_arr.shape[0])
+    k_int = int(n_neighbors)
+    if mode not in ('distance', 'connectivity'):
+        raise ValueError(f"mode must be 'distance' or 'connectivity'; got {mode!r}.")
+    if n > 0 and not bool(np.all(np.isfinite(pts_arr))):
+        raise ValueError("Input coordinates contain NaN or infinity.")
+    max_k = n if include_self else n - 1
+    if k_int < 1 or k_int > max_k:
+        raise ValueError(
+            f"Expected 1 <= n_neighbors <= {max_k} (n={n}, include_self={include_self}); "
+            f"got {k_int}."
+        )
+    if tie_breaker is not None:
+        tb = np.asarray(tie_breaker)
+        if tb.shape[0] != n:
+            raise ValueError(f"tie_breaker length ({tb.shape[0]}) != n_obs ({n}).")
+
+    # Warn when exact bitwise-identical coordinate stacks exceed k-NN capacity
+    dup_limit = k_int if include_self else k_int + 1
+    if n > dup_limit and k_int > 0:
+        order_dup = _canonical_coord_order(pts_arr)
+        pts_chk = np.where(pts_arr[order_dup] == 0.0, 0.0, pts_arr[order_dup])
+        neq = np.any(pts_chk[1:] != pts_chk[:-1], axis=1)
+        if not bool(np.all(neq)):
+            changes = np.flatnonzero(neq) + 1
+            starts = np.empty(changes.size + 1, dtype=np.int64)
+            ends = np.empty(changes.size + 1, dtype=np.int64)
+            starts[0] = 0
+            starts[1:] = changes
+            ends[:-1] = changes
+            ends[-1] = n
+            runs = ends - starts
+            over = runs > dup_limit
+            if np.any(over):
+                n_sites = int(np.sum(over))
+                n_excess = int(np.sum(runs[over] - dup_limit))
+                max_dup = int(np.max(runs[over]))
+                min_k = max_dup if include_self else max_dup - 1
+                warnings.warn(
+                    f"k-NN graph (n_neighbors={k_int}, include_self={include_self}): "
+                    f"{n_sites} coordinate position(s) hold more than {dup_limit} "
+                    f"bitwise-identical cells (max {max_dup}; {n_excess} cell(s) above "
+                    f"capacity). Under distance-pure whole-shell k-NN, all stacked cells "
+                    f"are retained symmetrically (degree {max_dup if include_self else max_dup - 1} "
+                    f"> {k_int}) so no cell is dropped or chosen by barcode. Increase "
+                    f"number_nearest_neighbors to at least {min_k} or resolve stacked "
+                    f"coordinates.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
+    # Order-free midpoint centring keeps large coordinate offsets well-conditioned
+    mid = 0.5 * (np.min(pts_arr, axis=0) + np.max(pts_arr, axis=0))
+    pts_c = pts_arr - mid[None, :]
+    idx_dtype = np.int32 if n < (1 << 31) else np.int64
+    rtol = float(tie_rtol)
+
+    k_tot = k_int if include_self else k_int + 1
+    k_ext = min(k_tot + 16, n)
+    tree = cKDTree(pts_c)
+    if n >= 2000 and k_tot + 1 < n:
+        p_idx = np.linspace(0, n - 1, 256, dtype=np.int64)
+        dp, _ = tree.query(pts_c[p_idx], k=k_tot + 1)
+        p_tied = float(np.mean((dp[:, k_tot - 1] <= 0.0) | (dp[:, k_tot] <= dp[:, k_tot - 1] * (1.0 + rtol))))
+        k_q = k_ext if p_tied > 0.2 else min(k_tot + 1, n)
+    else:
+        k_q = min(k_tot + 1, n)
+    dists, nbrs = tree.query(pts_c, k=k_q)
+    if k_q == 1:
+        dists = dists[:, None]
+        nbrs = nbrs[:, None]
+
+    if k_q > k_tot:
+        d_cut = dists[:, k_tot - 1]
+        d_next = dists[:, k_tot]
+        is_tied = (d_cut <= 0.0) | (d_next <= d_cut * (1.0 + rtol))
+    else:
+        d_cut = dists[:, k_tot - 1]
+        is_tied = np.zeros(n, dtype=bool)
+    n_tied = int(np.sum(is_tied))
+
+    if n_tied == 0:
+        if include_self:
+            cols = nbrs[:, :k_int]
+            vals = dists[:, :k_int]
+        else:
+            self_ids = np.arange(n, dtype=nbrs.dtype)
+            if bool(np.all(nbrs[:, 0] == self_ids)):
+                cols = nbrs[:, 1:k_tot]
+                vals = dists[:, 1:k_tot]
+            else:
+                cols = np.empty((n, k_int), dtype=nbrs.dtype)
+                vals = np.empty((n, k_int), dtype=np.float64)
+                ok_s = nbrs[:, 0] == self_ids
+                cols[ok_s] = nbrs[ok_s, 1:k_tot]
+                vals[ok_s] = dists[ok_s, 1:k_tot]
+                for i in np.flatnonzero(~ok_s):
+                    row_n = nbrs[i, :k_tot]
+                    row_d = dists[i, :k_tot]
+                    keep = row_n != i
+                    if int(np.sum(keep)) == k_int:
+                        cols[i] = row_n[keep]
+                        vals[i] = row_d[keep]
+                    else:
+                        cols[i] = row_n[1:k_tot]
+                        vals[i] = row_d[1:k_tot]
+        indptr = np.arange(0, n * k_int + 1, k_int, dtype=np.int64)
+        indices = np.ascontiguousarray(cols, dtype=idx_dtype).ravel()
+        data = (
+            np.ascontiguousarray(vals, dtype=np.float64).ravel()
+            if mode == 'distance'
+            else np.ones(n * k_int, dtype=np.float64)
+        )
+        g = sp.csr_matrix((data, indices, indptr), shape=(n, n), copy=False)
+        g.sort_indices()
+        return (g, 0) if return_tied_count else g
+
+    # Mixed path: fast arrays for untied rows, vectorised whole-shell selection for tied rows
+    tied_idx = np.flatnonzero(is_tied)
+    min_keep = 2 if include_self else 1
+    chunk_sz = 100_000
+
+    row_deg = np.full(n, k_int, dtype=np.int64)
+    tied_chunks: list = []
+    overflow_rows: list = []
+
+    for c0 in range(0, tied_idx.size, chunk_sz):
+        chunk = tied_idx[c0:min(c0 + chunk_sz, tied_idx.size)]
+        dc_c = d_cut[chunk]
+        if k_q == k_ext:
+            d_ext = dists[chunk]
+            j_ext = nbrs[chunk]
+        else:
+            d_ext, j_ext = tree.query(pts_c[chunk], k=k_ext)
+            if k_ext == 1:
+                d_ext = d_ext[:, None]
+                j_ext = j_ext[:, None]
+        if k_ext == n:
+            resolved = np.ones(chunk.size, dtype=bool)
+        else:
+            r_lim = np.where(dc_c > 0.0, dc_c * (1.0 + rtol), 1e-15)
+            resolved = d_ext[:, -1] > r_lim
+
+        if np.any(resolved):
+            res_rows = chunk[resolved]
+            dc_r = dc_c[resolved][:, None]
+            d_r = d_ext[resolved]
+            j_r = j_ext[resolved]
+            is_self_r = j_r == res_rows[:, None]
+            d_use = np.where(is_self_r, 0.0, d_r)
+            in_ball = np.where(dc_r > 0.0, d_use <= dc_r * (1.0 + rtol), d_use <= 1e-15)
+            if not include_self:
+                in_ball &= ~is_self_r
+            inner = np.where(dc_r > 0.0, in_ball & (d_use < dc_r * (1.0 - rtol)), False)
+            if include_self:
+                inner |= (in_ball & is_self_r)
+            shell = in_ball & (~inner)
+            n_in = inner.sum(axis=1)
+            n_sh = shell.sum(axis=1)
+            keep_shell = (2 * (k_int - n_in) >= n_sh) | (n_in < min_keep)
+            sel_mask = np.where(keep_shell[:, None], in_ball, inner)
+            deg_r = sel_mask.sum(axis=1).astype(np.int64)
+            row_deg[res_rows] = deg_r
+            flat_c = j_r[sel_mask].astype(idx_dtype, copy=False)
+            flat_d = d_use[sel_mask] if mode == 'distance' else None
+            tied_chunks.append((res_rows, deg_r, flat_c, flat_d))
+
+        if not bool(np.all(resolved)):
+            overflow_rows.append(chunk[~resolved])
+
+    # Fallback to query_ball_point only for rare rows whose tied shell exceeds k_ext
+    if overflow_rows:
+        ov_idx = np.concatenate(overflow_rows)
+        dc_ov = d_cut[ov_idx]
+        r_q = np.where(dc_ov > 0.0, dc_ov * (1.0 + rtol), 1e-15)
+        cands_list = tree.query_ball_point(pts_c[ov_idx], r=r_q)
+        ov_deg = np.empty(ov_idx.size, dtype=np.int64)
+        ov_cols_parts = []
+        ov_vals_parts = []
+        for pos_t, i in enumerate(ov_idx.tolist()):
+            cands = np.asarray(cands_list[pos_t], dtype=idx_dtype)
+            dc = float(dc_ov[pos_t])
+            d_cand = np.linalg.norm(pts_c[cands] - pts_c[i], axis=1)
+            is_self = cands == i
+            if np.any(is_self):
+                d_cand[is_self] = 0.0
+            if not include_self:
+                non_s = ~is_self
+                cands = cands[non_s]
+                d_cand = d_cand[non_s]
+                is_self = np.zeros(cands.size, dtype=bool)
+            if dc <= 0.0:
+                inner = is_self if include_self else np.zeros(cands.size, dtype=bool)
+            else:
+                inner = d_cand < dc * (1.0 - rtol)
+                if include_self:
+                    inner = inner | is_self
+            shell = ~inner
+            n_in = int(np.sum(inner))
+            n_sh = int(np.sum(shell))
+            need = k_int - n_in
+            keep_shell = (2 * need >= n_sh) or (n_in < min_keep)
+            sel_c = cands if keep_shell else cands[inner]
+            ov_deg[pos_t] = sel_c.size
+            ov_cols_parts.append(sel_c)
+            if mode == 'distance':
+                ov_vals_parts.append(d_cand if keep_shell else d_cand[inner])
+        row_deg[ov_idx] = ov_deg
+        tied_chunks.append((
+            ov_idx,
+            ov_deg,
+            np.concatenate(ov_cols_parts) if ov_cols_parts else np.empty(0, dtype=idx_dtype),
+            (np.concatenate(ov_vals_parts) if ov_vals_parts else np.empty(0, dtype=np.float64)) if mode == 'distance' else None,
+        ))
+
+    # Assemble CSR in a single allocation with fully vectorised scatter
+    indptr = np.empty(n + 1, dtype=np.int64)
+    indptr[0] = 0
+    np.cumsum(row_deg, out=indptr[1:])
+    total_nnz = int(indptr[-1])
+    indices = np.empty(total_nnz, dtype=idx_dtype)
+    data = np.empty(total_nnz, dtype=np.float64) if mode == 'distance' else np.ones(total_nnz, dtype=np.float64)
+
+    untied_mask = ~is_tied
+    if np.any(untied_mask):
+        u_idx = np.flatnonzero(untied_mask)
+        if include_self:
+            u_cols = nbrs[u_idx, :k_int]
+            u_vals = dists[u_idx, :k_int]
+        else:
+            u_cols = np.empty((u_idx.size, k_int), dtype=nbrs.dtype)
+            u_vals = np.empty((u_idx.size, k_int), dtype=np.float64)
+            ok_u = nbrs[u_idx, 0] == u_idx
+            u_cols[ok_u] = nbrs[u_idx[ok_u], 1:k_tot]
+            u_vals[ok_u] = dists[u_idx[ok_u], 1:k_tot]
+            for loc_u in np.flatnonzero(~ok_u):
+                gi = int(u_idx[loc_u])
+                rn = nbrs[gi, :k_tot]
+                rd = dists[gi, :k_tot]
+                kp = rn != gi
+                if int(np.sum(kp)) == k_int:
+                    u_cols[loc_u] = rn[kp]
+                    u_vals[loc_u] = rd[kp]
+                else:
+                    u_cols[loc_u] = rn[1:k_tot]
+                    u_vals[loc_u] = rd[1:k_tot]
+        # Vectorized scatter for untied rows (every untied row has exact length k_int)
+        starts_u = indptr[u_idx]
+        pos_u = (starts_u[:, None] + np.arange(k_int, dtype=np.int64)[None, :]).ravel()
+        indices[pos_u] = u_cols.astype(idx_dtype, copy=False).ravel()
+        if mode == 'distance':
+            data[pos_u] = u_vals.ravel()
+
+    for res_rows, deg_r, flat_c, flat_d in tied_chunks:
+        L = int(flat_c.size)
+        if L == 0:
+            continue
+        starts_t = indptr[res_rows]
+        cum_off = np.zeros(res_rows.size, dtype=np.int64)
+        if res_rows.size > 1:
+            np.cumsum(deg_r[:-1], out=cum_off[1:])
+        pos_t = np.repeat(starts_t - cum_off, deg_r) + np.arange(L, dtype=np.int64)
+        indices[pos_t] = flat_c
+        if mode == 'distance' and flat_d is not None:
+            data[pos_t] = flat_d
+
+    g = sp.csr_matrix((data, indices, indptr), shape=(n, n), copy=False)
+    g.sort_indices()
+    return (g, n_tied) if return_tied_count else g
+
+
+def _resolve_species_lr_genes(
+    species: Optional[str],
+    var_names: Sequence[str],
+    extra_genes: Sequence[str] = (),
+    caller: str = 'laris',
+    stacklevel: int = 3,
+) -> Tuple[Optional[str], set, List[str]]:
+    """Resolve canonical LR database genes to exclude for ``species``.
+
+    Normalises ``species`` via ``.strip().lower()`` (accepting ``'auto'``,
+    ``'human'``, ``'mouse'``, or ``None``). Under ``species='auto'``, matches
+    **exact** symbol casing first so human ``EGFR`` and mouse ``Egfr`` remain
+    cleanly separated (naive ``.upper()`` makes every real dataset look
+    ambiguous). Only when exact overlap is ``< 3`` does it check
+    case-insensitive overlap, emitting a loud warning when non-standard symbol
+    casing is actually present. Under explicit ``'human'`` or ``'mouse'``, if
+    additional case-insensitive (non-exact) matches in ``var_names`` number
+    ``>= 3``, warns and includes those case-folded entries in both
+    ``excluded_genes`` and ``ordered_db_genes`` (preserving canonical
+    ``(ligand, receptor)`` declaration order).
+
+    Returns
+    -------
+    species_excluded : {'human', 'mouse'} or None
+        Resolved species database name, or None if no database was excluded.
+    excluded_genes : set of str
+        Gene symbols to exclude from the background / TMM reference pool.
+    ordered_db_genes : list of str
+        Unique database gene symbols in ``(ligand, receptor)`` declaration order.
+    """
+    if species is None:
+        return None, set(), []
+    if not isinstance(species, str):
+        raise ValueError(
+            f"{caller}: species must be 'auto', 'human', 'mouse', or None; "
+            f"got {type(species).__name__}."
+        )
+    sp_norm = species.strip().lower()
+    from ..datasets import lrDatabase
+
+    var_list = [str(g) for g in var_names]
+    var_set = set(var_list)
+
+    if sp_norm == 'auto':
+        db_h = lrDatabase(species='human')
+        db_m = lrDatabase(species='mouse')
+        lh = db_h['ligand'].astype(str).tolist()
+        rh = db_h['receptor'].astype(str).tolist()
+        lm = db_m['ligand'].astype(str).tolist()
+        rm = db_m['receptor'].astype(str).tolist()
+        gh = set(lh) | set(rh)
+        gm = set(lm) | set(rm)
+        query = var_set | {str(g) for g in extra_genes}
+        nh = len(query & gh)
+        nm = len(query & gm)
+        if max(nh, nm) >= 3:
+            if nh >= 2 * nm:
+                return 'human', gh, list(dict.fromkeys(lh + rh))
+            if nm >= 2 * nh:
+                return 'mouse', gm, list(dict.fromkeys(lm + rm))
+            warnings.warn(
+                f"{caller} (species='auto'): ambiguous gene-symbol overlap with "
+                f"shipped LR databases (human={nh}, mouse={nm}); excluding only "
+                f"explicitly supplied LR/excluded genes. Pass species='human', "
+                f"'mouse', or None explicitly.",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
+            return None, set(), []
+        gh_up = {g.upper() for g in gh}
+        gm_up = {g.upper() for g in gm}
+        q_up = {g.upper() for g in query}
+        nh_ci = len(q_up & gh_up)
+        nm_ci = len(q_up & gm_up)
+        gh_or_gm = gh | gm
+        gh_or_gm_up = gh_up | gm_up
+        n_nonstd = sum(
+            1 for g in query if g not in gh_or_gm and g.upper() in gh_or_gm_up
+        )
+        if max(nh_ci, nm_ci) >= 3 and n_nonstd >= 1:
+            warnings.warn(
+                f"{caller} (species='auto'): detected non-standard gene-symbol "
+                f"casing ({n_nonstd} non-standard symbol(s); exact overlap "
+                f"human={nh}, mouse={nm}; case-insensitive human={nh_ci}, "
+                f"mouse={nm_ci}); cannot distinguish human vs mouse "
+                f"automatically. Excluding only explicitly supplied LR/excluded "
+                f"genes. Pass species='human', 'mouse', or None explicitly.",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
+        return None, set(), []
+
+    db = lrDatabase(species=sp_norm)
+    dl = db['ligand'].astype(str).tolist()
+    dr = db['receptor'].astype(str).tolist()
+    g_db = set(dl) | set(dr)
+    ordered = list(dict.fromkeys(dl + dr))
+    g_db_up = {g.upper() for g in g_db}
+    ci_only = list(dict.fromkeys(
+        g for g in var_list if g not in g_db and g.upper() in g_db_up
+    ))
+    if len(ci_only) >= 3:
+        n_exact = len(var_set & g_db)
+        warnings.warn(
+            f"{caller} (species={sp_norm!r}): {n_exact} exact symbol match(es) "
+            f"in var_names, plus {len(ci_only)} additional case-insensitive "
+            f"matches (check whether species={sp_norm!r} matches your "
+            f"gene-symbol casing); excluding those {len(ci_only)} case-folded "
+            f"genes from the reference pool.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+        g_db = g_db | set(ci_only)
+        up_to_ci: dict = {}
+        for cg in ci_only:
+            up_to_ci.setdefault(cg.upper(), []).append(cg)
+        ordered_with_ci: List[str] = []
+        seen_ord: set = set()
+        for dbg in ordered:
+            if dbg not in seen_ord:
+                ordered_with_ci.append(dbg)
+                seen_ord.add(dbg)
+            for cg in up_to_ci.get(dbg.upper(), ()):
+                if cg not in seen_ord:
+                    ordered_with_ci.append(cg)
+                    seen_ord.add(cg)
+        ordered = ordered_with_ci
+    return sp_norm, g_db, ordered
+
+
 def _sectioned_kneighbors_graph(
     coords,
     n_neighbors: int,
     sections=None,
     mode: str = 'distance',
     include_self: bool = False,
-) -> sp.csr_matrix:
+    tie_breaker=None,
+    tie_rtol: float = 1e-7,
+    return_tied_count: bool = False,
+) -> Union[sp.csr_matrix, Tuple[sp.csr_matrix, int]]:
     """k-NN graph, optionally built independently within each section.
 
     When several tissue sections are tiled into one coordinate system, a
@@ -447,18 +913,33 @@ def _sectioned_kneighbors_graph(
     block-diagonal under a section-sorted permutation; row and column
     indices stay in the original cell order.
 
+    Distance ties at the ``k``-th neighbour boundary (within relative tolerance
+    ``tie_rtol``, default ``1e-7``) are handled as indivisible whole distance
+    shells via :func:`_knn_canonical`, making the neighbour graph strictly
+    invariant to row permutations, cell renaming, shifts, scalings,
+    reflections, axis swaps, and rotations (``E(d)``).
+
     A section with fewer cells than ``n_neighbors + 1`` uses as many
     neighbours as it has, with a warning: silently returning a denser
     graph for small sections would make them incomparable to large ones.
     """
     coords = np.asarray(coords)
+    tb_arr = None if tie_breaker is None else np.asarray(tie_breaker)
     if sections is None:
-        return kneighbors_graph(coords, n_neighbors=n_neighbors, mode=mode,
-                                include_self=include_self)
+        return _knn_canonical(
+            coords,
+            n_neighbors=n_neighbors,
+            mode=mode,
+            include_self=include_self,
+            tie_breaker=tb_arr,
+            tie_rtol=tie_rtol,
+            return_tied_count=return_tied_count,
+        )
 
     n_obs = coords.shape[0]
     rows, cols, vals = [], [], []
     reduced = []
+    total_tied = 0
     for label in pd.unique(sections):
         idx = np.flatnonzero(sections == label)
         # kneighbors_graph counts self among the neighbours only when
@@ -472,8 +953,22 @@ def _sectioned_kneighbors_graph(
             )
         if k < n_neighbors:
             reduced.append((label, len(idx), k))
-        block = kneighbors_graph(coords[idx], n_neighbors=k, mode=mode,
-                                 include_self=include_self).tocoo()
+        tb_s = None if tb_arr is None else tb_arr[idx]
+        res_blk = _knn_canonical(
+            coords[idx],
+            n_neighbors=k,
+            mode=mode,
+            include_self=include_self,
+            tie_breaker=tb_s,
+            tie_rtol=tie_rtol,
+            return_tied_count=return_tied_count,
+        )
+        if return_tied_count:
+            block_csr, nt_blk = res_blk
+            total_tied += int(nt_blk)
+        else:
+            block_csr = res_blk
+        block = block_csr.tocoo()
         rows.append(idx[block.row])
         cols.append(idx[block.col])
         vals.append(block.data)
@@ -492,7 +987,8 @@ def _sectioned_kneighbors_graph(
         (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
         shape=(n_obs, n_obs),
     ).tocsr()
-    return graph
+    graph.sort_indices()
+    return (graph, total_tied) if return_tied_count else graph
 
 
 def _build_adjacency_matrix(
@@ -544,6 +1040,7 @@ def _build_adjacency_matrix(
         sections=sections,
         mode='distance',
         include_self=False,
+        tie_breaker=np.asarray(adata.obs_names, dtype=str),
     )
 
     return _apply_knn_kernel(cellxcell, sigma=sigma)
@@ -589,30 +1086,34 @@ def _build_random_adjacency_matrix(
     
 
     """
-    row_ind = np.repeat(np.arange(adata.n_obs), n_nearest_neighbors)
+    cellxcell_csr = cellxcell.tocsr()
+    row_deg = np.diff(cellxcell_csr.indptr)
+    total_nnz = int(cellxcell_csr.nnz)
+    row_ind = np.repeat(np.arange(adata.n_obs), row_deg)
     np.random.seed(random_seed)
     if sections is None:
-        col_ind = np.random.choice(np.arange(adata.n_obs),
-                                   adata.n_obs * n_nearest_neighbors, replace=True)
+        col_ind = np.random.choice(np.arange(adata.n_obs), total_nnz, replace=True)
     else:
         # With sectioning the observed graph never crosses a boundary, so a
         # null that does would fold between-section batch effects into the
         # background and bias the specificity score it is subtracted from.
-        col_ind = np.empty(adata.n_obs * n_nearest_neighbors, dtype=int)
+        col_ind = np.empty(total_nnz, dtype=int)
+        indptr_c = cellxcell_csr.indptr
         for label in pd.unique(sections):
             idx = np.flatnonzero(sections == label)
             slots = np.concatenate([
-                np.arange(c * n_nearest_neighbors, (c + 1) * n_nearest_neighbors)
+                np.arange(indptr_c[c], indptr_c[c + 1])
                 for c in idx
             ])
-            col_ind[slots] = np.random.choice(idx, slots.size, replace=True)
-    
+            if slots.size > 0:
+                col_ind[slots] = np.random.choice(idx, slots.size, replace=True)
+
     # Shuffle the weights
-    connectivity = cellxcell.data.copy()
+    connectivity = cellxcell_csr.data.copy()
     np.random.shuffle(connectivity)
 
     cellxcell_shuffle = csr_matrix((connectivity, (row_ind, col_ind)), shape=cellxcell.shape)
-    
+
     return cellxcell_shuffle
 
 
@@ -1199,6 +1700,7 @@ def _calculate_specificity_in_spatial_neighborhood(
         sections=_resolve_sections(adata, section_key, adata.n_obs),
         mode='distance',
         include_self=False,
+        tie_breaker=np.asarray(adata.obs_names, dtype=str),
     )
     cellxcell = _apply_knn_kernel(cellxcell, sigma=sigma)
     

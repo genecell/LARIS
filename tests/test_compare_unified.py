@@ -137,7 +137,8 @@ class TestCombineComparisons:
     def test_combining_a_p_with_itself_returns_it(self):
         """tan is its own inverse here: ACAT of (p, p) is exactly p."""
         p = np.array([0.5, 0.05, 1e-4, 0.9])
-        out = la.tl.combineComparisons(self._table(p, p), self._table(p, p))
+        out = la.tl.combineComparisons(self._table(p, p), self._table(p, p),
+                                       method='cauchy')
         assert np.allclose(out.pvalue_combined, p, rtol=1e-9)
 
     def test_dominated_by_the_stronger_signal(self):
@@ -152,7 +153,8 @@ class TestCombineComparisons:
         the property Fisher's method would break."""
         rng = np.random.default_rng(0)
         p = rng.uniform(0, 1, 4000)
-        out = la.tl.combineComparisons(self._table(p, p), self._table(p, p))
+        out = la.tl.combineComparisons(self._table(p, p), self._table(p, p),
+                                       method='cauchy')
         from scipy.stats import kstest
         assert kstest(out.pvalue_combined, 'uniform').pvalue > 0.01
 
@@ -177,7 +179,7 @@ class TestCombineComparisons:
         assert np.isnan(out.pvalue_fdr.iloc[1])
         assert np.isfinite(out.pvalue_fdr.iloc[0])
 
-    def test_only_cauchy_offered(self):
+    def test_independence_assuming_methods_rejected(self):
         a = self._table([0.5], [1])
         with pytest.raises(ValueError, match='independent'):
             la.tl.combineComparisons(a, a, method='fisher')

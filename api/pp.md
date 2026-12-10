@@ -98,6 +98,7 @@ downstream step needs it.
 
 ```python
 la.pp.spatialOffsetMultisample(
+    adata,
     sampleKey,
     spatialKey='X_spatial',
     gridNCols=None,

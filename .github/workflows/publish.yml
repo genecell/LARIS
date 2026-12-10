@@ -8,9 +8,9 @@ name: Build and publish wheels to PyPI
 # extension is version-specific (rust-numpy does not support abi3 here), so
 # the matrix runs cp310/cp311/cp312.
 #
-# Wheels are built for Linux (manylinux) and macOS (universal2 covers both
-# Apple silicon and Intel). Anyone on a platform without a wheel installs
-# from the sdist, which requires a Rust toolchain.
+# Wheels are built for Linux (manylinux) and macOS (Apple Silicon arm64 on
+# macos-latest). Anyone on a platform without a wheel (including Intel macOS)
+# installs from the sdist, which requires a Rust toolchain.
 
 on:
   release:
@@ -38,6 +38,7 @@ jobs:
           command: build
           args: >-
             --release
+            --locked
             --interpreter python${{ matrix.python-version }}
             --out dist
           manylinux: ${{ matrix.os == 'ubuntu-latest' && '2014' || 'auto' }}

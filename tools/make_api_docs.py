@@ -154,7 +154,7 @@ def _signature(qual, obj) -> str:
     documented = _documented_defaults(obj)
     parts = []
     for p in sig.parameters.values():
-        if p.name in DEPRECATED:
+        if p.name in DEPRECATED and p.default is not inspect.Parameter.empty:
             continue
         if p.kind is p.VAR_KEYWORD:
             parts.append(f"**{p.name}")

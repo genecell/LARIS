@@ -564,11 +564,32 @@ identical and one `prepareLRBackground` serves both runs.
 ## 8. Without a background
 
 `runLARIS(..., calculate_pvalues=True)` without `background=` still
-runs, using the older resampled-pair null. It is kept for one release
-so existing scripts do not break, but its p-values have a coarse
-support and should not be used for new work — see the v0.12.0 and
-v0.13.0 release
-notes.
+runs, using the older resampled-pair null, and returns what it always
+returned. It now warns that it does, because the two tests call
+different interactions: on the tonsil data of
+[tutorial 01](01_laris_slidetags_tonsil.md) the plain call gives 219
+calls at FDR < 0.05 and the matched-gene test 54, with 5 in common. The
+older null has a coarse support and should not be used for new work —
+see the v0.12.0 and v0.13.0 release notes.
+
+`background=` says which test you want:
+
+| `background=` | Test | Notes |
+|---|---|---|
+| an `LRBackground` (sections 1 to 3) | matched genes | Build it once with `prepareLRBackground` and reuse it |
+| `'auto'` | matched genes | `runLARIS` builds the background itself, from the LR pairs and the graph settings recorded on `lr_data` and the defaults of `prepareLRBackground`. Same result as the two-step call. It is rebuilt on every call (tonsil: about three minutes, against half a minute for the plain call), so do not use it in a loop |
+| `None` (the default) | older, sampled | Warns |
+| `'legacy'` | older, sampled | No warning: for scripts that need the old numbers |
+
+`res.attrs['laris_null']` records which null produced a table:
+`'matched-gene'`, `'legacy'`, or `'none'` when no P values were computed.
+A future major version will make `'auto'` the default.
+
+On a targeted gene panel the matched-gene null has few genes to draw
+from. `'auto'` warns when fewer than five times `n_matched_genes` genes
+outside the LR database are available; whichever way the background
+was built, check `null_size`, `null_support` and `edge_limited`
+([§5](#5-reading-the-results-honestly)) before relying on the P values.
 
 If you only need a ranking, `calculate_pvalues=False` skips the whole
 question and is much faster.

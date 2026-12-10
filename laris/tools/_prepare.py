@@ -45,15 +45,25 @@ def _default_lr_output(source) -> str:
 
 
 def _diffusion_record(number_nearest_neighbors, use_rep_spatial, sigma,
-                      section_key) -> dict:
+                      section_key, mask_unexpressed=True) -> dict:
     """The diffusion-graph settings of an LR-score object, in a form that
-    survives h5ad and cytome round trips (no None values)."""
+    survives h5ad and cytome round trips (no None values).
+
+    ``mask_unexpressed`` is recorded only when it is False, so the record
+    of a default call is the one earlier versions wrote. runLARIS reads it:
+    its null distributions are built for the masked score."""
     rec = {'number_nearest_neighbors': int(number_nearest_neighbors),
            'use_rep_spatial': str(use_rep_spatial),
            'sigma': sigma if isinstance(sigma, str) else float(sigma)}
     if section_key is not None:
         rec['section_key'] = str(section_key)
+    if not mask_unexpressed:
+        rec['mask_unexpressed'] = False
     return rec
+
+
+# cells x pairs above which an unmasked in-memory result draws a warning
+_UNMASKED_DENSE_WARN = 5e7
 
 
 def prepareLRInteraction(
@@ -68,6 +78,7 @@ def prepareLRInteraction(
     overwrite: bool = False,
     block_size: Optional[int] = None,
     section_key: Optional[str] = None,
+    mask_unexpressed: bool = True,
     adata=_UNSET,
 ):
     """
@@ -90,7 +101,14 @@ def prepareLRInteraction(
         Number of nearest neighbors to consider for spatial diffusion.
         Matches the tutorial and manuscript settings, and the two
         neighbourhood sizes in :func:`runLARIS`. Pass 10 for pre-v0.10.0
-        behaviour.
+        behaviour. Distance ties on regular lattices are resolved by the
+        distance-pure whole-shell rule (keeping or dropping an entire
+        equidistant ring as one unit so the graph is invariant under all
+        rigid motions ``E(d)``): without self, exact hexagonal lattices close
+        rings at ``k in {6, 12, 18, 30, 36}`` (``k=20`` yields 18 neighbours;
+        19 with self) and square lattices close rings at
+        ``k in {4, 8, 12, 20, 24}`` (``k=20`` yields 20 without self; 21 with
+        self).
     use_rep_spatial : str, default='X_spatial'
         Key in ``.obsm`` containing spatial coordinates.
     unmatched : {'drop', 'error'}, default='drop'
@@ -134,6 +152,26 @@ def prepareLRInteraction(
         the neighbour graph is built independently within each section, so
         no edge crosses a boundary (GitHub issue #8). Leave as None for a
         single section.
+    mask_unexpressed : bool, default=True
+        True gives the LARIS score: a cell keeps its value for a pair only
+        if the ligand or the receptor is detected in that cell. Every
+        result of :func:`runLARIS` is defined for this score.
+
+        False returns the plain product of the two diffused maps in every
+        cell. Use it to *display* where a ligand and a receptor meet, or to
+        compare the map with an external reference. On sparse data the
+        masked score is zero in most cells (at 16 um Visium HD resolution a
+        pair can be non-zero in under 5% of the spots), which hides most of
+        that map. For a map with a chosen physical range, also pass
+        ``sigma`` in coordinate units and a ``number_nearest_neighbors``
+        large enough to reach about three bandwidths (the kernel is
+        ``exp(-d / sigma)``, and neighbours beyond the k-th get no weight).
+
+        The unmasked map is far less sparse, so for large data write it to
+        a cytome (``return_type='cytome'``). The setting is recorded with
+        the scores, and :func:`runLARIS` refuses to compute P values from
+        an unmasked map, because its null distributions are built for the
+        masked score. (Added after v0.15.0.)
     adata : deprecated
         Former name of ``data``.
 
@@ -297,13 +335,14 @@ def prepareLRInteraction(
     receptor_idx = np.fromiter(
         (position_of[g] for g in lr_df['receptor']), dtype=int, count=len(lr_df))
 
-    # Spatial diffusion graph
+    # Spatial diffusion graph (break duplicate-coord ties deterministically by obs_names)
     cellxcell = _utils._sectioned_kneighbors_graph(
         X_spatial,
         n_neighbors=number_nearest_neighbors,
         sections=_utils._resolve_sections(adata, section_key, adata.n_obs),
         mode='distance',
         include_self=True,
+        tie_breaker=np.asarray(adata.obs_names, dtype=str),
     )
     cellxcell = _utils._apply_knn_kernel(cellxcell, sigma=sigma)
     cellxcell = sp.csr_matrix(cellxcell)
@@ -326,7 +365,16 @@ def prepareLRInteraction(
     # The diffusion settings travel with the scores, so runLARIS can check
     # that a background was built with the same graph before any work.
     diffusion = _diffusion_record(number_nearest_neighbors, use_rep_spatial,
-                                  sigma, section_key)
+                                  sigma, section_key, mask_unexpressed)
+    if (not mask_unexpressed and return_type != 'cytome'
+            and n_obs * len(lr_names) > _UNMASKED_DENSE_WARN):
+        warnings.warn(
+            f"prepareLRInteraction(mask_unexpressed=False): the unmasked map "
+            f"of {n_obs:,} cells x {len(lr_names):,} pairs can be close to "
+            f"dense (it is non-zero wherever both diffused maps are) and is "
+            f"being built in memory. Pass return_type='cytome' to write it "
+            f"to disk, or score fewer pairs.",
+            UserWarning, stacklevel=2)
     if return_type == 'cytome':
         writer = _LRCytomeWriter(
             output, lr_names=list(lr_names), obs=adata.obs,
@@ -343,12 +391,13 @@ def prepareLRInteraction(
             lrxcell = order1[ligand_idx, :].multiply(order1[receptor_idx, :])
             block = sp.csr_matrix(lrxcell.T)
 
-            # Keep only cells where the ligand or the receptor is expressed
-            X_block = X_lr[start:stop]
-            ligand_mask = X_block[:, ligand_idx] != 0
-            receptor_mask = X_block[:, receptor_idx] != 0
-            non_zero_mask = ligand_mask.maximum(receptor_mask)
-            block = sp.csr_matrix(block.multiply(non_zero_mask))
+            if mask_unexpressed:
+                # Keep only cells where the ligand or the receptor is expressed
+                X_block = X_lr[start:stop]
+                ligand_mask = X_block[:, ligand_idx] != 0
+                receptor_mask = X_block[:, receptor_idx] != 0
+                non_zero_mask = ligand_mask.maximum(receptor_mask)
+                block = sp.csr_matrix(block.multiply(non_zero_mask))
 
             if writer is not None:
                 writer.write_block(block, start)
