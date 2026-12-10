@@ -3864,12 +3864,22 @@ def test_signed_z_normal_score_invert_f_continuity_and_pvalue_unmod():
         r_np = _glm_ql_fit_test(y, off, des, c, variance_prior=mode, poisson_bound=False)
         assert np.isnan(r_np['pvalue_unmoderated'][0])
         assert np.isnan(r['pvalue_unmoderated'][0])
+        F_u = r_np['deviance_diff'][1:] / np.maximum(r_np['ql_s2'][1:], 1e-300)
+        p_u_logsf = np.where(
+            r_np['deviance_diff'][1:] == 0.0,
+            1.0,
+            np.exp(f_dist.logsf(F_u, 1.0, r_np['df_resid'][1:])),
+        )
         p_u_ref = np.where(
             r_np['deviance_diff'][1:] == 0.0,
             1.0,
-            f_dist.sf(r_np['deviance_diff'][1:] / np.maximum(r_np['ql_s2'][1:], 1e-300), 1.0, r_np['df_resid'][1:]),
+            f_dist.sf(F_u, 1.0, r_np['df_resid'][1:]),
         )
-        np.testing.assert_allclose(r_np['pvalue_unmoderated'][1:], p_u_ref, rtol=1e-12, atol=1e-15)
+        # Exact 1e-12 match against exp(logsf) on all 29 rows and against sf on non-zero contrasts;
+        # on equal-sum rows (F ~ 1e-15), SciPy 1.15's f.logsf vs f.sf differs by ~1e-10 near u=4/(4+F)~1.
+        np.testing.assert_allclose(r_np['pvalue_unmoderated'][1:], p_u_logsf, rtol=1e-12, atol=1e-15)
+        np.testing.assert_allclose(r_np['pvalue_unmoderated'][1:][nz_lfc[1:]], p_u_ref[nz_lfc[1:]], rtol=1e-12, atol=1e-15)
+        np.testing.assert_allclose(r_np['pvalue_unmoderated'][1:], p_u_ref, rtol=1e-9, atol=1e-9)
         # Under-dispersed row with small positive ql_s2 > 1e-9 and modest LR hits exact Poisson LRT floor
         y_pb = y.copy()
         y_pb[0] = [100.0, 100.0, 100.0, 125.0, 125.0, 126.0]
