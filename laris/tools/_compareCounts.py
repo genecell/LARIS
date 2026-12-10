@@ -1955,7 +1955,7 @@ def _invert_f_logsf(
                 x_r = fx_m[pol].copy()
                 d_r = fin_d[pol]
                 t_r = lp_m[~is_inf_d2][pol]
-                for _ in range(3):
+                for _ in range(6):
                     ls = f_dist.logsf(x_r, q, d_r)
                     ld = f_dist.logpdf(x_r, q, d_r)
                     ok_n = np.isfinite(ls) & np.isfinite(ld)
@@ -1965,6 +1965,8 @@ def _invert_f_logsf(
                     slope_n = -np.exp(np.clip(np.log(x_r[ok_n]) + ld[ok_n] - ls[ok_n], -50.0, 50.0))
                     step = np.clip(-err / slope_n, -2.0, 2.0)
                     x_r[ok_n] = x_r[ok_n] * np.exp(step)
+                    if np.all(np.abs(step) <= 1e-14):
+                        break
                 fx_m[pol] = np.maximum(x_r, 0.0)
             f_mid[~is_inf_d2] = fx_m
         out[mid_m] = f_mid
