@@ -1183,17 +1183,37 @@ def _pair_random_gsp_from_tables(bg: LRBackground, ii: np.ndarray,
 
 
 # ---------------------------------------------------------------------------
-# iqrLogNormalize replicated with separable fit/apply (fit on real pairs,
-# apply to pseudo-pairs) - mirrors cosg.iqrLogNormalize exactly.
+# iqrLogNormalize with separable fit/apply (fit on real pairs/genes, apply to
+# pseudo-pairs and the Rust fused kernels). Delegates directly to
+# cosg.iqrLogNormalize so LARIS never duplicates COSG's scale rule and stays
+# automatically consistent across COSG releases (including COSG >= 1.2.1's
+# column-independent iqr_fallback='positive' rule).
 # ---------------------------------------------------------------------------
 
 def _iqr_fit(raw: pd.DataFrame, fit_rows=None,
              q_upper: float = 0.95, q_lower: float = 0.75) -> pd.Series:
+    import cosg
+
     pop = raw if fit_rows is None else raw.loc[fit_rows]
-    iqr = pop.quantile(q_upper) - pop.quantile(q_lower)
-    nonzero = iqr[iqr > 0]
-    fallback = nonzero.min() if len(nonzero) else 1e-6
-    return iqr.mask(iqr == 0, fallback)
+    normed = cosg.iqrLogNormalize(pop, q_upper=q_upper, q_lower=q_lower)
+    x = pop.to_numpy(dtype=np.float64, copy=False)
+    y = normed.to_numpy(dtype=np.float64, copy=False)
+    scales = np.full(x.shape[1], 1e-6, dtype=np.float64)
+    target = float(np.log(2.0))
+    for j in range(x.shape[1]):
+        col_x = x[:, j]
+        col_y = y[:, j]
+        ok = (
+            np.isfinite(col_x) & (col_x > 0.0)
+            & np.isfinite(col_y) & (col_y > 0.0) & (col_y < 700.0)
+        )
+        if np.any(ok):
+            idx = np.flatnonzero(ok)
+            k = idx[int(np.argmin(np.abs(col_y[idx] - target)))]
+            denom = float(np.expm1(col_y[k]))
+            if denom > 0.0 and np.isfinite(denom):
+                scales[j] = float(col_x[k]) / denom
+    return pd.Series(scales, index=pop.columns, dtype=np.float64)
 
 
 def _iqr_apply(values, iqr):

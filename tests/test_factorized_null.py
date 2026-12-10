@@ -260,6 +260,116 @@ class TestIqrFitApply:
                            index=df.index, columns=df.columns)
         pd.testing.assert_frame_equal(got, expected)
 
+    def test_delegates_to_cosg_121_positive_fallback_rule(self, monkeypatch):
+        """_iqr_fit must automatically follow COSG >= 1.2.1's column-independent
+        iqr_fallback='positive' rule (zero-IQR positive, sparse <5%, sparse 5.1%
+        continuity floor, all-zero 1e-6, and standard positive IQR) without
+        duplicating COSG's scale logic."""
+        import cosg
+
+        def _cosg_121_iqr(df, q_upper=0.95, q_lower=0.75):
+            scales = {}
+            for c in df.columns:
+                v = df[c].to_numpy(dtype=float)
+                v = v[~np.isnan(v)]
+                if v.size == 0:
+                    scales[c] = 1e-6
+                    continue
+                q_up = float(np.quantile(v, q_upper))
+                q_lo = float(np.quantile(v, q_lower))
+                pos = v[v > 0]
+                if q_up - q_lo > 0:
+                    if q_lo == 0 and pos.size:
+                        scales[c] = max(q_up - q_lo, float(np.quantile(pos, 0.05)))
+                    else:
+                        scales[c] = q_up - q_lo
+                elif q_up > 0:
+                    scales[c] = q_up
+                elif pos.size:
+                    scales[c] = float(np.quantile(pos, 0.05))
+                else:
+                    scales[c] = 1e-6
+            return np.log1p(df / pd.Series(scales))
+
+        monkeypatch.setattr(cosg, "iqrLogNormalize", _cosg_121_iqr)
+        rng = np.random.default_rng(42)
+        n = 200
+        sp_lt5 = np.zeros(n)
+        sp_lt5[:6] = rng.uniform(0.05, 0.9, 6)          # 3% positive -> q_up == 0
+        sp_51 = np.zeros(n)
+        sp_51[:11] = np.linspace(0.01, 0.8, 11)         # 5.5% positive -> q_lo == 0
+        df = pd.DataFrame({
+            "dense": rng.random(n) * 5.0,
+            "const_one": np.ones(n),                    # zero IQR, q_up = 1.0
+            "sparse_lt5": sp_lt5,                       # zero IQR, q_up = 0
+            "sparse_floor": sp_51,                      # q_lo == 0 continuity floor
+            "all_zero": np.zeros(n),                    # 1e-6 fallback
+        })
+        expected = cosg.iqrLogNormalize(df)
+        iqr = _iqr_fit(df)
+        got = pd.DataFrame(_iqr_apply(df.values, iqr.values),
+                           index=df.index, columns=df.columns)
+        pd.testing.assert_frame_equal(got, expected, rtol=1e-12, atol=1e-12)
+        assert iqr["const_one"] == pytest.approx(1.0, rel=1e-13)
+        assert iqr["all_zero"] == pytest.approx(1e-6, rel=1e-13)
+        # Separable fit_rows matches direct cosg.iqrLogNormalize on the subset
+        fit_rows = df.index[:120]
+        iqr_sub = _iqr_fit(df, fit_rows=fit_rows)
+        exp_sub = cosg.iqrLogNormalize(df.loc[fit_rows])
+        got_sub = pd.DataFrame(_iqr_apply(df.loc[fit_rows].values, iqr_sub.values),
+                               index=fit_rows, columns=df.columns)
+        pd.testing.assert_frame_equal(got_sub, exp_sub, rtol=1e-12, atol=1e-12)
+
+    def test_extra_genes_specificity_matches_under_cosg_121(self, monkeypatch):
+        """With COSG 1.2.1's zero-IQR rule active, LR specificity with
+        extra_genes (background path) must match extra_genes=None (plain path)
+        even when a cell type has sparse/zero-IQR COSG scores."""
+        import cosg
+        from laris.tools import _utils
+
+        def _cosg_121_iqr(df, q_upper=0.95, q_lower=0.75):
+            scales = {}
+            for c in df.columns:
+                v = df[c].to_numpy(dtype=float)
+                v = v[~np.isnan(v)]
+                q_up = float(np.quantile(v, q_upper)) if v.size else 0.0
+                q_lo = float(np.quantile(v, q_lower)) if v.size else 0.0
+                pos = v[v > 0]
+                if q_up - q_lo > 0:
+                    scales[c] = max(q_up - q_lo, float(np.quantile(pos, 0.05))) if (q_lo == 0 and pos.size) else (q_up - q_lo)
+                elif q_up > 0:
+                    scales[c] = q_up
+                elif pos.size:
+                    scales[c] = float(np.quantile(pos, 0.05))
+                else:
+                    scales[c] = 1e-6
+            return np.log1p(df / pd.Series(scales))
+
+        monkeypatch.setattr(cosg, "iqrLogNormalize", _cosg_121_iqr)
+        rng = np.random.default_rng(7)
+        n_cells, n_genes = 120, 60
+        ct = np.array(["A"] * 40 + ["B"] * 40 + ["C"] * 40)
+        X = np.zeros((n_cells, n_genes), dtype=np.float32)
+        X[:40, :20] = rng.poisson(3.0, (40, 20))
+        X[40:80, 20:40] = rng.poisson(3.0, (40, 20))
+        # Cell type C expresses only 1 gene -> zero IQR on LR reference
+        X[80:, 0] = rng.poisson(4.0, 40)
+        adata = ad.AnnData(
+            X=sp.csr_matrix(X),
+            obs=pd.DataFrame({"ct": pd.Categorical(ct)}, index=[f"c{i}" for i in range(n_cells)]),
+            var=pd.DataFrame(index=[f"G{i}" for i in range(n_genes)]),
+        )
+        lr_df = pd.DataFrame({"ligand": [f"G{i}" for i in range(15)], "receptor": [f"G{i}" for i in range(15, 30)]})
+        plain = _utils._calculate_ligand_receptor_specificity(
+            adata, lr_df, groupby="ct", remove_lowly_expressed=False,
+            specificity_reference="lr", extra_genes=None,
+        )
+        with_bg = _utils._calculate_ligand_receptor_specificity(
+            adata, lr_df, groupby="ct", remove_lowly_expressed=False,
+            specificity_reference="lr", extra_genes=[f"G{i}" for i in range(30, 50)],
+        ).reindex(index=plain.index, columns=plain.columns)
+        pd.testing.assert_frame_equal(with_bg, plain, rtol=1e-12, atol=1e-12)
+
 
 class TestFactorizedPvalues:
     @pytest.fixture(scope="class")
