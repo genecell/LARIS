@@ -1,12 +1,12 @@
 # Cytome usage guide: LARIS end to end on disk
 
-LARIS accepts a [cytome](https://github.com/genecell/cytome) dataset — a
-single-file, SQLite-backed format from the PIASO ecosystem — anywhere an
+LARIS accepts a [cytome](https://github.com/genecell/cytome) dataset (a
+single-file, SQLite-backed format from the PIASO ecosystem) anywhere an
 expression AnnData is expected, and for large data the whole pipeline can
 stay on disk: scores are computed in blocks and written to an **LR
 cytome** rather than materialised in memory. Install with
 `pip install laris[cytome]`. All outputs below were produced by exactly
-this code (tonsil data, LARIS v0.15.0).
+this code (tonsil data, LARIS v0.16.1).
 
 ## 1. Convert once
 
@@ -149,8 +149,8 @@ interaction_score, p_value, p_value_fdr, null_support: bitwise equal (389,060 ro
 With the default `cosg_backend='auto'`, a cytome source streams the
 specificity from disk (`cosg.run_cosg_cytome`), which accumulates in
 float32. The scores then agree to float32 precision (here at most
-1.6e-7, relative 2e-6), so an exact tail count can move by one step:
-8 of 389,060 p-values differ by one step (2.5e-5). The FDR column and the calls,
+1.6e-7, relative 2.1e-6), so an exact tail count can move by one step:
+6 of 389,060 p-values differ by one step (2.5e-5). The FDR column and the calls,
 at FDR < 0.05 and < 0.10, are identical.
 
 ## 6. What it costs, measured
@@ -169,15 +169,15 @@ la.tl.prepareLRInteraction("adata.cytome", lr_df, use_rep_spatial="spatial",
                            block_size=512)
 ```
 
-On this 5,695-cell tonsil the two are equivalent:
+On this 5,695-cell tonsil the two are close:
 
 ```text
-h5ad 240.6 MB -> cytome 60.4 MB (conversion 10.6 s)
-in memory : 0.81 GB peak, 0.5 s
-streaming : 0.81 GB peak, 1.0 s
+h5ad 240.6 MB -> cytome 60.4 MB (conversion 2.0 s)
+in memory : 0.78 GB peak, 0.6 s
+streaming : 0.55 GB peak, 1.0 s
 ```
 
-Of the 0.81 GB, 0.36 GB is Python with scanpy and LARIS imported; the
+Of that peak RSS, 0.36 GB is Python with scanpy and LARIS imported; the
 matrix is small at this size, so use whichever path is convenient. The
 difference appears as the data grow. On the Xenium data of the runtime
 benchmark (subsets of 5,000 to 500,000 cells, 5,101 genes), measured the
@@ -187,13 +187,13 @@ same way:
 
 | cells | in memory | streaming |
 |---|---|---|
-| 5,000 | 0.41 GB, 0.1 s | 0.38 GB, 0.3 s |
-| 100,000 | 1.13 GB, 1.4 s | 0.58 GB, 3.6 s |
-| 500,000 | 3.83 GB, 8.3 s | 1.39 GB, 23.2 s |
+| 5,000 | 0.41 GB, 0.2 s | 0.38 GB, 0.4 s |
+| 100,000 | 1.11 GB, 2.2 s | 0.57 GB, 6.1 s |
+| 500,000 | 3.83 GB, 14.0 s | 1.35 GB, 34.9 s |
 
 The in-memory path holds the expression matrix and all the scores; the
-streaming path holds blocks of them, so its peak grows far more slowly -
-2.8x lower at 500,000 cells - for about three times the time. That is
+streaming path holds blocks of them, so its peak grows far more slowly
+(2.8x lower at 500,000 cells) for about 2.5 times the wall time. That is
 why the on-disk path matters at Visium HD, Stereo-seq and atlas scale,
 and the file is also 4x smaller on disk.
 

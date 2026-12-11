@@ -12,7 +12,7 @@ per condition *within* a region. Two complementary strategies:
 This tutorial shows strategy 1 on the MERFISH gut atlas ileum
 (SPF vs germ-free, `cell_class` x `anatomical_layer`), using PIASO's
 `getCrossCategories` to build the crossed labels. All outputs were
-produced by exactly this code with LARIS v0.12.0.
+produced by exactly this code with LARIS v0.16.1.
 
 **Data**: the same gut atlas as
 [tutorial 03](03_comparelaris_matched_merfish_gut.md)
@@ -45,7 +45,7 @@ for s in ileum_slices:              # one slice per mouse here
 ```
 
 ```text
-20211027_WT_ile_slice_2: 30,307 cells, 30 crossed groups
+20211027_WT_ile_slice_2: 30,307 cells, 31 crossed groups
 ...
 ```
 
@@ -63,7 +63,7 @@ lr_cmp, triple_cmp = la.tl.compareLARIS(
 ```
 
 ```text
-L1 tested 129; triples tested 5983
+L1 tested 129; triples tested 5,985 (0 at FDR<0.05)
 ```
 
 The triple table now answers region-resolved questions directly:
@@ -73,44 +73,52 @@ triple_cmp[triple_cmp.pvalue.notna()].nsmallest(8, "pvalue")
 ```
 
 ```text
-                        sender                        receiver interaction_name  log_diff  pvalue  pvalue_fdr
-        ENS@Muscularis Propria       Immune@Muscularis Propria    Tgfb2::Tgfbr2    8.6358  0.0001      0.0167
-Endothelial@Muscularis Propria  Smooth Muscle@Myenteric Plexus     Jag1::Notch2    6.5534  0.0003      0.0326
-Endothelial@Muscularis Propria  Smooth Muscle@Myenteric Plexus      Igf2::Igf1r    6.4763  0.0003      0.0252
-   Fibroblast@Myenteric Plexus         Smooth Muscle@Submucosa      Wnt2b::Fzd7   -7.5059  0.0004      0.0514
-Endothelial@Muscularis Propria  Endothelial@Muscularis Propria     Jag2::Notch1    6.8688  0.0011      0.0264
-        ENS@Muscularis Propria Interstitial@Muscularis Propria    Tgfb2::Tgfbr2    7.4664  0.0013      0.1046
- Fibroblast@Muscularis Propria     Fibroblast@Myenteric Plexus      Wnt9a::Lrp6    5.7122  0.0014      0.1378
-        Interstitial@Submucosa            Smooth Muscle@Mucosa    Tgfb3::Tgfbr2    7.3985  0.0017      0.2393
+                        sender                      receiver interaction_name  log_diff  pvalue  pvalue_fdr
+                 Immune@Mucosa       Smooth Muscle@Submucosa    Tgfb1::Tgfbr2    4.7097  0.0011      0.1636
+        ENS@Muscularis Propria Fibroblast@Muscularis Propria    Tgfb2::Tgfbr2    5.6398  0.0014      0.1636
+        Interstitial@Submucosa Fibroblast@Muscularis Propria      Wnt9a::Lrp6   -4.3033  0.0016      0.1636
+Smooth Muscle@Myenteric Plexus Fibroblast@Muscularis Propria    Tgfb3::Tgfbr2    4.4359  0.0017      0.1636
+ Fibroblast@Muscularis Propria          Fibroblast@Submucosa      Wnt2b::Fzd1   -5.5027  0.0018      0.1636
+          Fibroblast@Submucosa Fibroblast@Muscularis Propria      Wnt2b::Lrp6   -4.2905  0.0018      0.1636
+                 Immune@Mucosa          Fibroblast@Submucosa    Tgfb1::Tgfbr2    3.6603  0.0021      0.1636
+             Fibroblast@Mucosa          Epithelial@Submucosa     Bmp4::Acvr2b    4.2198  0.0022      0.1636
 ```
 
-The leading calls localize the germ-free changes anatomically: enteric
-nervous system to immune Tgfb2 signalling specifically in the
-muscularis, and endothelial Notch/Igf2 signalling at the myenteric
-plexus. A plain cell-class analysis reports Tgfb up somewhere; the
-crossed labels say where.
+With only 3 vs 3 mice (one slice per mouse) and 5,985 tested crossed
+triples under strict `all_subjects` routing, no single triple clears
+FDR < 0.05 (all top hits sit at `pvalue = 0.0011-0.0022`, `FDR = 0.1636`).
+Even so, the leading nominal hits localize the germ-free changes
+anatomically: `Tgfb1::Tgfbr2` from mucosa immune cells to submucosa
+smooth muscle/fibroblasts, `Tgfb2::Tgfbr2` and `Tgfb3::Tgfbr2` in the
+muscularis propria and myenteric plexus, and `Wnt2b`/`Wnt9a` shifts at
+the submucosa-muscularis interface. A plain cell-class analysis reports
+`Tgfb` up somewhere; the crossed labels show where.
 
 ```python
 la.pl.plotCompareLARIS(triple_cmp, effect_col="log_diff",
+                       pvalue_col="pvalue", fdr_threshold=0.01,
                        label_col="label",      # "sender -> receiver\nLR pair"
                        condition_labels=("SPF", "germ-free"),
-                       title="Crossed cell type x layer triples")
+                       title="Crossed cell type x layer triples (nominal p < 0.01)")
 ```
 
 ![volcano](images/tut06_volcano.png)
 
 Because every point is now a (cell type @ layer) pair, the volcano reads
-anatomically. Aggregating the calls by layer shows where the germ-free
-changes concentrate; the rate is shown rather than raw counts because
-layer pairs contribute very different numbers of testable triples:
+anatomically. Aggregating the nominal `p < 0.01` triples by layer shows
+where the germ-free changes concentrate; the rate is shown rather than
+raw counts because layer pairs contribute very different numbers of
+testable triples:
 
 ![layer heatmap](images/tut06_layer_heatmap.png)
 
-Muscularis Propria to itself (2.2%) and to the Myenteric Plexus (2.3%)
-stand out against Mucosa to Mucosa (0%). With one slice per mouse and
-roughly 6,000 triples only 4 clear FDR, so this panel uses nominal
-p < 0.01 as a descriptive rate; treat it as a map of where to look, and
-take calibrated per-LR calls from Level 1 or from
+Mucosa to Submucosa (6/447, 1.3%), Myenteric Plexus to Muscularis
+Propria (3/371, 0.8%), and Muscularis Propria to Submucosa (3/440, 0.7%)
+stand out against GALT and Submucosa-to-Submucosa (0%). Because no
+triple clears FDR < 0.05 at this 3 vs 3 crossed-label resolution, treat
+this nominal `p < 0.01` rate map as an exploratory guide to where
+changes concentrate, and take calibrated per-LR calls from
+[tutorial 09 (`compareLARISCounts`)](09_comparelaris_counts.md) or from
 [tutorial 03](03_comparelaris_matched_merfish_gut.md).
 
 The labels are worth plotting on the tissue too, next to the
@@ -125,20 +133,22 @@ triple_cmp.query("interaction_name == 'H2-Eb1::Cd4'").nsmallest(6, "pvalue")
 ```
 
 ```text
-              sender         receiver  log_diff  pvalue
-  Endothelial@Mucosa    Immune@Mucosa   -4.4212  0.0551
-   Epithelial@Mucosa Immune@Submucosa   -2.8628  0.1000
-   Epithelial@Mucosa    Immune@Mucosa   -8.2260  0.1000
-   Fibroblast@Mucosa Immune@Submucosa    2.8365  0.1163
-Fibroblast@Submucosa Immune@Submucosa   -2.3928  0.1287
-     Epithelial@GALT      Immune@GALT   -4.8382  0.1997
+           sender                  receiver  log_diff  pvalue
+Epithelial@Mucosa             Immune@Mucosa   -8.3262  0.1000
+Epithelial@Mucosa          Immune@Submucosa   -2.9406  0.1000
+    Immune@Mucosa          Immune@Submucosa    1.7348  0.1385
+ Immune@Submucosa             Immune@Mucosa    1.5707  0.1766
+Epithelial@Mucosa               Immune@GALT   -6.1447  0.4000
+Epithelial@Mucosa Immune@Muscularis Propria   -2.9072  0.4000
 ```
 
-The H2-Eb1::Cd4 loss concentrates in the mucosa and GALT, exactly the
-compartments where microbiota-driven antigen presentation lives. (With
-one slice per mouse and 30 groups these per-triple tests are
-underpowered; the trend is the point of this readout, the calibrated
-per-LR calls come from Level 1 or from tutorial 03's matched estimator.)
+The strongest negative `H2-Eb1::Cd4` shifts sit in `Epithelial@Mucosa ->
+Immune@Mucosa` (`log_diff = -8.33`) and `Epithelial@Mucosa ->
+Immune@GALT` (`-6.14`), the compartments where microbiota-driven
+antigen presentation lives. (With one slice per mouse and ~30 groups
+these per-triple tests are underpowered; the trend is the point of this
+readout, while calibrated per-LR calls come from tutorial 03's matched
+estimator or tutorial 09's count-based test.)
 
 ## Notes
 

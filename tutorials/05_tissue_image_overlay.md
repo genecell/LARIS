@@ -6,7 +6,7 @@ not: a **post-hoc H&E** that must be registered into the assay's
 coordinate frame first, and a **large gene panel**, which is where LR
 analysis gets interesting (1,154 database pairs are measurable here
 against roughly 300 on a standard Xenium panel). All outputs were
-produced by exactly this code with LARIS v0.12.0.
+produced by exactly this code with LARIS v0.16.1.
 
 **Data**: 10x Genomics,
 [Xenium Prime 5K FFPE Human Skin](https://www.10xgenomics.com/datasets),
@@ -51,35 +51,62 @@ adata.obsm["X_spatial"] = adata.obs[["x_centroid", "y_centroid"]].to_numpy(float
 
 ```text
 112,551 cells x 5,006 genes (Xenium Human 5K Pan Tissue & Pathways Panel); pixel size 0.2125 um
-12 clusters, 109,709 cells after QC
+11 clusters, 109,709 cells after QC
 ```
 
 ## 2. Run LARIS
 
 The panel is targeted, so use `specificity_reference='all'` (LARIS warns
-if you forget and too few database genes are present):
+if you forget and too few database genes are present), and build a
+matched-gene background (`prepareLRBackground`) so P values are exact
+tail counts against expression-matched gene pairs
+([tutorial 07](07_significance_and_background.md)):
 
 ```python
 lr_df = la.datasets.lrDatabase(species="human")
+lr_df = lr_df[lr_df.ligand.isin(adata.var_names)
+              & lr_df.receptor.isin(adata.var_names)]
+
 lr_data = la.tl.prepareLRInteraction(adata, lr_df,
                                      use_rep_spatial="X_spatial")
+bg = la.tl.prepareLRBackground(adata, lr_df, n_pool=2000,
+                               use_rep_spatial="X_spatial")
 laris_lr, res = la.tl.runLARIS(lr_data, adata,
                                use_rep="X_spatial",
                                use_rep_spatial="X_spatial",
                                groupby="cluster",
-                               specificity_reference="all")
+                               specificity_reference="all",
+                               background=bg)
 ```
 
 ```text
 lr_data: 109,709 cells x 1,154 LR pairs
-166,176 sender-receiver-LR rows; 519 at FDR<0.05
+139,634 sender-receiver-LR rows; 50 at FDR<0.05 (35 distinct LR pairs)
 ```
 
-This call passes no `background=`, so its P values come from the older
-sampled test, and `runLARIS` now warns about that. This tutorial uses
-the results only to choose pairs to draw. For P values you intend to
-report, build a background first
-([tutorial 07](07_significance_and_background.md)).
+```python
+res[res.p_value_fdr < 0.05].nlargest(5, "interaction_score")[
+    ["sender", "receiver", "interaction_name",
+     "interaction_score", "p_value", "p_value_fdr"]]
+```
+
+```text
+sender receiver interaction_name  interaction_score  p_value  p_value_fdr
+    10        8     COL4A1::CD44            1.96262  0.00041      0.02589
+    10       10    COL4A1::ITGA1            1.75202  0.00004      0.00830
+     5        5     POSTN::ITGB5            1.32472  0.00016      0.01405
+    10       10    COL4A2::ITGA1            0.88160  0.00065      0.04037
+    10        9     COL4A1::CD44            0.52120  0.00123      0.04624
+```
+
+With `n_pool=2000`, `prepareLRBackground` builds a 2,559-gene table
+(`n_matched_genes = 152`, 27 edge-limited LR genes) in about two and a
+half minutes on 8 threads, and `runLARIS` finishes in about a minute and
+a half. Notice why the matched-gene null matters: a high-scoring pair
+like `PECAM1::CD38` (`interaction_score = 1.00`, rank 4 by raw score)
+gets `p_value = 1.0` once tested against expression-matched peers, while
+`COL4A1::CD44`, `COL4A1::ITGA1`, `POSTN::ITGB5`, and `COL4A2::ITGA1`
+clear FDR < 0.05 cleanly.
 
 ## 3. Register the post-Xenium H&E
 
@@ -139,7 +166,7 @@ The CXCL12::CXCR4 axis concentrates in the dermal and stromal
 compartments, with the epidermis largely quiet.
 
 ```python
-top = res.nlargest(1, "interaction_score").interaction_name.iloc[0]   # COL4A1::CD44
+top = res[res.p_value_fdr < 0.05].nlargest(1, "interaction_score").interaction_name.iloc[0]   # COL4A1::CD44
 la.pl.plotCCCSpatial(lr_data, "X_spatial", top, color_by="score", size=3,
                      img=he_aligned, scale_factor=scale_factor)
 ```

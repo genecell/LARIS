@@ -2,7 +2,7 @@
 
 One pipeline, three spatial technologies at very different resolutions
 and scales. Every number and figure below was produced by the code
-shown, with LARIS v0.15.0.
+shown, with LARIS v0.16.1.
 
 | | Slide-tags tonsil | Visium HD 16 µm | Stereo-seq |
 |---|---|---|---|
@@ -11,15 +11,15 @@ shown, with LARIS v0.15.0.
 | spots | 5,695 | 68,616 | 121,767 |
 | genes | 25,583 | 19,059 | 28,204 |
 | groups | 14 cell types | 16 clusters | 25 annotations |
-| interactions, FDR < 0.05 | 54 | 83 | 573 |
-| interactions, FDR < 0.10 | 129 | 173 | 1,709 |
-| distinct LR pairs called (FDR < 0.05) | 49 | 46 | 220 |
+| interactions, FDR < 0.05 | 54 | 83 | 565 |
+| interactions, FDR < 0.10 | 129 | 173 | 1,697 |
+| distinct LR pairs called (FDR < 0.05) | 49 | 46 | 218 |
 
 ![summary](images/tut08_summary.png)
 
 The pipeline does not change between them. What changes is what a
-"group" means — annotated cell types, unsupervised clusters of bins, or
-anatomical annotations — and LARIS treats all three the same way: it
+"group" means (annotated cell types, unsupervised clusters of bins, or
+anatomical annotations), and LARIS treats all three the same way: it
 asks which ligand-receptor pairs are spatially co-organized *between*
 groups, beyond expression-matched chance.
 
@@ -100,9 +100,9 @@ res[res.p_value_fdr < 0.05].nlargest(3, "interaction_score")
 
 ```text
               sender receiver interaction_name  interaction_score  p_value_fdr
-                Bone     Bone     Col2a1::Cd44            1.71104      0.04536
-Cartilage primordium     Bone     Col2a1::Cd44            0.58853      0.01047
-           Inner ear     Bone     Col9a2::Cd44            0.55322      0.02962
+                Bone     Bone     Col2a1::Cd44            1.68002      0.04536
+Cartilage primordium     Bone     Col2a1::Cd44            0.57759      0.01047
+           Inner ear     Bone     Col9a2::Cd44            0.55671      0.03012
 ```
 
 ![stereo-seq](images/tut08_mosta_spatial.png)
@@ -145,11 +145,11 @@ with a smaller null (`null_size`) and so a coarser p-value floor.
 
 **Expect far fewer calls if you are coming from an earlier version.**
 
-| object | v0.13.0 | v0.15.0 |
+| object | v0.13.0 | v0.16.1 |
 |---|---|---|
 | Slide-tags tonsil | 968 | 54 |
 | Visium HD 16 µm | 683 | 83 |
-| Stereo-seq (mouse embryo) | 7,251 | 573 |
+| Stereo-seq (mouse embryo) | 7,251 | 565 |
 
 Interactions at FDR < 0.05, both with a matched-gene background. This is
 the FDR becoming valid, not a loss of signal. Up to v0.14.1
@@ -170,17 +170,16 @@ LARIS warns when a significant call is affected; the pool repair in
 
 ## 4. Cost
 
-Measured on the machine used for this tutorial (20 threads, nothing else
-running):
+Measured on a quiet host (8 threads, `LARIS_NUM_THREADS=8`):
 
 | dataset | spots | `n_pool` | table genes | background build | `runLARIS` |
 |---|---|---|---|---|---|
-| Slide-tags tonsil | 5,695 | 4,000 | 5,091 | 22 s | 49 s |
-| Visium HD 16 µm | 68,616 | 2,000 | 3,552 | 115 s | 84 s |
-| Stereo-seq | 121,767 | 2,000 | 3,656 | 4 min | 4 min |
+| Slide-tags tonsil | 5,695 | 4,000 | 5,091 | 53 s | 141 s |
+| Visium HD 16 µm | 68,616 | 2,000 | 3,552 | 226 s | 120 s |
+| Stereo-seq | 121,767 | 2,000 | 3,656 | 6.1 min | 4.4 min |
 
 The background depends only on the cells, the spatial graph and the gene
-set — not on `groupby` — so one build serves every annotation and every
+set (not on `groupby`), so one build serves every annotation and every
 parameter sweep on the same object. `pickle` it.
 
 ## Notes

@@ -3,7 +3,7 @@
 `runLARIS` ranks interactions by score whether or not you ask for
 p-values. This tutorial is about the p-value: what question it answers,
 how to compute one, and how to read the result honestly. All outputs
-were produced by exactly this code with LARIS v0.15.0 on the Slide-tags
+were produced by exactly this code with LARIS v0.16.1 on the Slide-tags
 tonsil (Zenodo
 [10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)).
 
@@ -138,14 +138,14 @@ res.head(8)[["sender", "receiver", "interaction_name", "interaction_score",
 
 ```text
     sender            receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
-       MRC               T_CD4      CCL21::CCR7           0.138081 0.000025     0.004162     0.005000       0.004975
-       MRC               T_CD4      CCL19::CCR7           0.099058 0.000025     0.004162     0.004975       0.004975
-   B_naive            FDC_LZDZ       FCER2::CR2           0.072694 0.000025     0.004950     0.004975       0.009950
-  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054539 0.000025     0.011050     0.070000       0.004975
-  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027441 0.000025     0.011050     0.095000       0.004975
-macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023128 0.000025     0.009825     0.009950       0.004975
-  FDC_LZDZ              plasma      WNT5A::FZD6           0.012432 0.000025     0.014575     0.004975       0.004975
-  B_memory                 mDC   SEMA7A::PLXNC1           0.137342 0.000025     0.005025     0.004975       0.004975
+       MRC               T_CD4      CCL21::CCR7           0.138095 0.000025     0.004162     0.005000       0.004975
+       MRC               T_CD4      CCL19::CCR7           0.099066 0.000025     0.004162     0.004975       0.004975
+   B_naive            FDC_LZDZ       FCER2::CR2           0.072682 0.000025     0.004950     0.004975       0.009950
+  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054535 0.000025     0.011050     0.070000       0.004975
+  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027440 0.000025     0.011050     0.095000       0.004975
+macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023164 0.000025     0.009825     0.009950       0.004975
+  FDC_LZDZ              plasma      WNT5A::FZD6           0.012429 0.000025     0.014575     0.004975       0.004975
+  B_memory                 mDC   SEMA7A::PLXNC1           0.137343 0.000025     0.005025     0.004975       0.004975
 ```
 
 With `sort_by="p_value"` the results come **ordered by p-value, ties by
@@ -262,19 +262,18 @@ The pool is *augmented* with every covered database gene and repaired
 so that every LR gene has detected peers on both sides, so the table
 dimension is roughly `n_pool` plus the number of LR genes present. That
 is why an object with more genes costs more at the same `n_pool`, and why
-halving `n_pool` helps so much - the tables are quadratic in it. Build
-times measured here (20 threads):
+halving `n_pool` helps so much - the tables are quadratic in it. Build times measured on a quiet host (8 threads, `LARIS_NUM_THREADS=8`):
 
-| object | genes | `n_pool` | table genes | build (v0.15.0) |
+| object | genes | `n_pool` | table genes | build (v0.16.1) |
 |---|---|---|---|---|
-| tonsil, 5,695 cells | 25,583 | 4,000 | 5,091 | 22 s |
-| Visium HD, 68,616 bins | 19,059 | 2,000 | 3,552 | 115 s |
-| Xenium, 100,000 cells | 5,101 | 4,000 | 4,293 | 169 s |
-| Xenium, 500,000 cells | 5,101 | 4,000 | 4,303 | ~14 min |
+| tonsil, 5,695 cells | 25,583 | 4,000 | 5,091 | 53 s |
+| Xenium Prime 5K, 109,709 cells | 5,006 | 2,000 | 2,559 | 145 s |
+| Visium HD, 68,616 bins | 19,059 | 2,000 | 3,552 | 226 s |
+| Stereo-seq, 121,767 cell bins | 28,204 | 2,000 | 3,656 | 6.1 min |
 
-The tables are built in one pass over the cells (about 1.7 ms per cell at
-4,300 table genes), so the build grows linearly with the number of cells
-and quadratically with the table genes.
+The tables are built in one pass over the cells, so the build grows
+linearly with the number of cells and quadratically with the number of
+table genes.
 
 One practical warning: on a machine under memory pressure from other
 jobs, the same call can take several times longer while the CPU looks
@@ -325,7 +324,7 @@ Benjamini-Hochberg adjustment, when at least
   0.0003 against 0.017 for the rest. Those are
   calls about clearing the detection gate, not about the interaction.
 
-Here 57,096 of the 389,060 rows are tested; 70,582 rows have a thin null
+Here 57,097 of the 389,060 rows are tested; 70,581 rows have a thin null
 (1 to 399 non-zero pseudo-pairs), only 404 of them with a positive
 score. Pass `min_null_support=0` to test every row whose null is not
 identically zero.
@@ -429,14 +428,14 @@ genuinely co-expressed genes. Measured on the Slide-tags tonsil:
 |---|---|---|---|
 | real labels | 54 | 10 | 129 |
 | labels shuffled | 8 | 2 | 15 |
-| coordinates shuffled | 48 | 6 | 240 |
+| coordinates shuffled | 49 | 6 | 240 |
 
 The two controls behave very differently, and the difference is the
 point. Shuffling **labels** destroys the cell-type structure the score
 is built on, and the calls collapse - to 15% of the real-label count
 here, and from 83 to 0 on a Visium HD mouse brain. Shuffling
-**coordinates** barely moves the count at FDR < 0.05 (54 → 48) and
-raises it at FDR < 0.10 (129 → 240): intermingling the cell types
+**coordinates** barely moves the count at FDR < 0.05 (54 to 49) and
+raises it at FDR < 0.10 (129 to 240): intermingling the cell types
 removes the co-localization penalty that kept pairs of non-adjacent cell
 types down, and the comparison itself survives - because the null is
 rebuilt in the same shuffled world, so both the observed pair and its

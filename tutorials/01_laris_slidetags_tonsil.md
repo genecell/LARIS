@@ -1,10 +1,10 @@
 # LARIS tutorial: spatial ligand–receptor analysis (Slide-tags human tonsil)
 
 The core LARIS pipeline on the Slide-tags human tonsil dataset: compute
-spatially diffused ligand–receptor scores, identify spatially specific
-interactions per sender–receiver cell-type pair, test them against
+spatially diffused ligand-receptor scores, identify spatially specific
+interactions per sender-receiver cell-type pair, test them against
 expression-matched gene pairs, and visualize them. All outputs shown
-were produced by exactly this code with LARIS v0.15.0 defaults.
+were produced by exactly this code with LARIS v0.16.1 defaults.
 
 **Data**: the annotated tonsil object (`adata_tonsil.h5ad`, 5,695 cells ×
 25,583 genes, with `obsm['X_spatial']` and `obs['cell_type']`) is
@@ -109,9 +109,9 @@ laris_lr, res = la.tl.runLARIS(
 ```text
 Input data: 5695 cells × 1985 LR pairs
   ✓ Identified 1985 top spatially-specific LR pairs
-  - Scaling factor: 0.249577 (based on top 100 scores)
+  - Scaling factor: 0.249572 (based on top 100 scores)
   - Tested: interactions whose null has at least 400 non-zero pseudo-pairs; Benjamini-Hochberg within each sender-receiver pair
-  - Interactions tested: 57,096
+  - Interactions tested: 57,097
   - FDR < 0.01: 10 (0.00%)
   - FDR < 0.05: 54 (0.01%)
   - FDR < 0.10: 129 (0.03%)
@@ -135,14 +135,14 @@ res.head(8)[["sender", "receiver", "interaction_name", "interaction_score",
 
 ```text
     sender            receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
-       MRC               T_CD4      CCL21::CCR7           0.138081 0.000025     0.004162     0.005000       0.004975
-       MRC               T_CD4      CCL19::CCR7           0.099058 0.000025     0.004162     0.004975       0.004975
-   B_naive            FDC_LZDZ       FCER2::CR2           0.072694 0.000025     0.004950     0.004975       0.009950
-  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054539 0.000025     0.011050     0.070000       0.004975
-  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027441 0.000025     0.011050     0.095000       0.004975
-macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023128 0.000025     0.009825     0.009950       0.004975
-  FDC_LZDZ              plasma      WNT5A::FZD6           0.012432 0.000025     0.014575     0.004975       0.004975
-  B_memory                 mDC   SEMA7A::PLXNC1           0.137342 0.000025     0.005025     0.004975       0.004975
+       MRC               T_CD4      CCL21::CCR7           0.138095 0.000025     0.004162     0.005000       0.004975
+       MRC               T_CD4      CCL19::CCR7           0.099066 0.000025     0.004162     0.004975       0.004975
+   B_naive            FDC_LZDZ       FCER2::CR2           0.072682 0.000025     0.004950     0.004975       0.009950
+  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054535 0.000025     0.011050     0.070000       0.004975
+  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027440 0.000025     0.011050     0.095000       0.004975
+macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023164 0.000025     0.009825     0.009950       0.004975
+  FDC_LZDZ              plasma      WNT5A::FZD6           0.012429 0.000025     0.014575     0.004975       0.004975
+  B_memory                 mDC   SEMA7A::PLXNC1           0.137343 0.000025     0.005025     0.004975       0.004975
 ```
 
 CCL21 and CCL19 from marginal reticular cells (MRC) to CCR7-expressing
@@ -175,11 +175,11 @@ res.nlargest(5, "interaction_score")[
 
 ```text
       sender receiver interaction_name  interaction_score  p_value_fdr  ligand_rank  receptor_rank
-     B_naive  B_naive       FCER2::CR2             0.5625       0.0564       0.0050         0.1891
-T_double_neg       NK    CLEC2D::KLRB1             0.4287       0.1004       0.0448         0.0050
-         pDC  B_naive        APP::CD74             0.3656       0.4742       0.0100         0.5532
-      plasma   plasma     PECAM1::CD38             0.3323       0.6807       0.1244         0.0199
-    B_memory B_memory     COL4A3::CD44             0.3201       0.0918       0.0100         0.1443
+     B_naive  B_naive       FCER2::CR2             0.5624       0.0564       0.0050         0.1891
+T_double_neg       NK    CLEC2D::KLRB1             0.4286       0.1004       0.0448         0.0050
+         pDC  B_naive        APP::CD74             0.3656       0.4686       0.0100         0.5532
+      plasma   plasma     PECAM1::CD38             0.3324       0.6807       0.1244         0.0199
+    B_memory B_memory     COL4A3::CD44             0.3202       0.0918       0.0100         0.1443
 ```
 
 Score and significance are related but not the same thing. The
@@ -549,7 +549,9 @@ threshold simply has no dot.
   [overlay tutorial](05_tissue_image_overlay.md).
 - **Large data / on-disk workflows**: see the
   [cytome guide](04_cytome_guide.md).
-- **Comparing conditions**: see the
+- **Comparing conditions**: start with
+  [count-based `compareLARISCounts`](09_comparelaris_counts.md) when raw
+  integer UMI or transcript counts are available; see the score-level
   [aggregate](02_comparelaris_visium_mi.md) and
-  [matched](03_comparelaris_matched_merfish_gut.md) comparison
-  tutorials.
+  [matched](03_comparelaris_matched_merfish_gut.md) comparison tutorials
+  when working from pre-computed `runLARIS` tables or normalized scores.

@@ -1,51 +1,59 @@
 # LARIS tutorials
 
-Markdown tutorials with executed code and embedded output figures — no
+Markdown tutorials with executed code and embedded output figures: no
 website build needed, readable on GitHub, in an editor, or by a coding
-agent. Every output shown was produced by the code above it, on the named
-public dataset, with the LARIS version stated in each file.
+agent. Every number, table, and figure across all 9 tutorials was
+executed end to end with **LARIS v0.16.1** on the named public datasets
+(including exact matched-gene nulls via `prepareLRBackground` in all
+single-sample tutorials).
 
-Tutorials 01, 04, 07 and 08 were regenerated with **LARIS v0.15.0** (on the
-tonsil dataset, v0.16.0 and v0.16.1 produce the same FDR calls and top-20
-order); Tutorial 09 was generated with **LARIS v0.16.1**; 02, 03, 05 and 06
-show the output of the version stated in each file. If you are reporting
-single-sample p-values, read
-[tutorial 07](07_significance_and_background.md): v0.15.0+ computes them
-exactly against expression-matched gene pairs, chooses the interactions
-it tests by the null alone, and calls far fewer interactions than earlier
-versions (54 instead of 1,312 at FDR < 0.05 on the tonsil). The p-value
-counts in tutorial 05 come from the legacy path without a background.
+The tutorials are organized into three progressive tracks. File names
+keep their original numeric prefixes (`01` through `09`) so existing
+links remain stable.
 
-**Comparing conditions across samples?** If you have raw integer UMI or
-transcript counts, start with
-[tutorial 09 (`compareLARISCounts`)](09_comparelaris_counts.md): it tests
-spatial co-expression counts directly with exact depth and non-LR
-composition normalization, supports paired designs and covariates, and
-separates total (`U`) from niche-matched (`M`) changes on one `log2fc`
-scale. Use [tutorial 02](02_comparelaris_visium_mi.md) or
-[tutorial 03](03_comparelaris_matched_merfish_gut.md) (`compareLARIS`) when
-only pre-computed `runLARIS` tables or normalized expression matrices are
-available.
+## Track 1: Single-sample spatial LR analysis (start here)
+
+Start with `01` for the full pipeline, then `07` to understand what the
+matched-gene p-value tests, followed by `08` and `05` for binned
+modalities, targeted panels, and registered histology overlays.
 
 | Tutorial | Dataset | Covers |
 |---|---|---|
-| [01 — Core pipeline](01_laris_slidetags_tonsil.md) | Slide-tags human tonsil (Zenodo [10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)) | `prepareLRInteraction`, `prepareLRBackground`, `runLARIS`, spatial / dot / network plots, defaults & reference values |
-| [02 — Compare conditions (aggregate)](02_comparelaris_visium_mi.md) | Kuppe MI Visium (cellxgene) | score-level `compareLARIS` from per-sample results tables, subjects vs slices, Fisher detection route, volcano |
-| [03 — Compare at matched cell states](03_comparelaris_matched_merfish_gut.md) | MERFISH gut atlas (Dryad [10.5061/dryad.p5hqbzm0z](https://doi.org/10.5061/dryad.p5hqbzm0z)) | score-level matched estimator, `buildJointEmbedding` (harmony / PIASO GDR / PCA), per-subject profiles, `combineComparisons` |
-| [04 — Cytome guide](04_cytome_guide.md) | tonsil | the on-disk workflow end to end: LR cytome, streaming COSG, bit-identical guarantee |
-| [05 — Tissue image overlay](05_tissue_image_overlay.md) | Xenium Prime 5K human skin (10x) | H&E overlay at single-cell resolution, registering a post-hoc image, 5K-panel LR analysis |
-| [06 — Two-variable analysis](06_two_variable_crossed_labels.md) | MERFISH gut atlas | crossed cell-type x region labels (PIASO `getCrossCategories`), region-resolved comparison |
-| [07 — Statistical significance](07_significance_and_background.md) | Slide-tags human tonsil | `prepareLRBackground`, what a call is, partner ranks, the tested interactions and their support floor, choosing `n_matched_genes`, the controls that do and do not apply |
-| [08 — Across modalities](08_modalities.md) | Visium HD 16 µm mouse brain (10x), Stereo-seq mouse embryo (MOSTA), tonsil | one pipeline on three technologies, reading results from binned data, `pair_breadth` and `null_matchability`, cost at scale |
-| [09 — Count-based differential testing](09_comparelaris_counts.md) | Mouse DSS colitis MERFISH (Dryad [10.5061/dryad.rjdfn2zh3](https://doi.org/10.5061/dryad.rjdfn2zh3)) | `compareLARISCounts` (QL-NB GLM on raw spatial counts), separating total (`U`) vs niche-matched (`M`), paired patients & covariates, annotation-free & `regionKey` designs |
+| [01: Core pipeline](01_laris_slidetags_tonsil.md) | Slide-tags human tonsil (Zenodo [10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)) | `prepareLRInteraction`, `prepareLRBackground`, `runLARIS`, spatial / dot / heatmap / network plots, Scanpy & COSG interoperability |
+| [07: Statistical significance](07_significance_and_background.md) | Slide-tags human tonsil | `prepareLRBackground`, what a call is, partner ranks (`ligand_rank`, `receptor_rank`), null support floor (`2k`), choosing `n_matched_genes`, calibration controls, decoy pairing-FDR |
+| [08: Across modalities](08_modalities.md) | Slide-tags tonsil, Visium HD 16 µm mouse brain (10x), Stereo-seq mouse embryo (MOSTA) | One pipeline across single-cell and binned technologies, `pair_breadth`, `edge_limited`, `null_matchability`, runtime cost at scale |
+| [05: Tissue image overlay](05_tissue_image_overlay.md) | Xenium Prime 5K human skin (10x) | Registering a post-hoc H&E affine transform, `specificity_reference='all'` + `prepareLRBackground` on a 5K targeted panel, `plotCCCSpatial` histology overlays |
 
-For the steps upstream of LARIS on spatial data, QC, clustering,
-annotation, RNA regulon analysis and visualization, see PIASO's
-[spatial tutorials](https://piaso.org/tutorials/spatial-xenium/).
+## Track 2: Multi-sample and cross-condition differential analysis
 
-LARIS is part of the [PIASO](https://github.com/genecell/PIASO)
-ecosystem — the tutorials use PIASO's figure styling and mention its
-INFOG/GDR options where they fit — but **PIASO is not a required
-dependency**: every LARIS step runs without it, and optional packages
-raise an informative install pointer only when a feature that needs them
-is requested.
+When raw integer UMI or transcript counts are available, start with
+**[tutorial 09 (`compareLARISCounts`)](09_comparelaris_counts.md)**. Use
+score-level `compareLARIS` ([tutorial 02](02_comparelaris_visium_mi.md),
+[tutorial 03](03_comparelaris_matched_merfish_gut.md),
+[tutorial 06](06_two_variable_crossed_labels.md)) when only pre-computed
+`runLARIS` tables or normalized expression matrices are available.
+
+| Tutorial | Dataset | Covers |
+|---|---|---|
+| [09: Count-based differential testing (**recommended**)](09_comparelaris_counts.md) | Mouse DSS colitis MERFISH (Dryad [10.5061/dryad.rjdfn2zh3](https://doi.org/10.5061/dryad.rjdfn2zh3)) | `compareLARISCounts` (QL-NB GLM on raw spatial counts), exact sequencing-depth & non-LR composition normalization, separating total (`U`) vs spatial-niche matched (`M`) effects on one `log2fc` scale, paired patients & covariates, annotation-free & `regionKey` designs |
+| [02: Score-level aggregate comparison](02_comparelaris_visium_mi.md) | Kuppe MI Visium (cellxgene `8191c283`) | Score-level `compareLARIS` from per-sample `runLARIS` tables, subject pooling (`sampleToSubject`), `sizefactor` normalization, `all_subjects` routing to Fisher's exact test, volcano & spatial split plots |
+| [03: Score-level matched cell states](03_comparelaris_matched_merfish_gut.md) | MERFISH gut atlas ileum (Dryad [10.5061/dryad.p5hqbzm0z](https://doi.org/10.5061/dryad.p5hqbzm0z)) | Score-level matched estimator on cell-level LR matrices, `buildJointEmbedding` (Harmony / PIASO GDR / PCA), per-subject profiles, `alignSpatialCoordinates`, `combineComparisons` (Cauchy combination) |
+| [06: Two-variable crossed labels](06_two_variable_crossed_labels.md) | MERFISH gut atlas ileum | Crossed `cell_type x region` labels (PIASO `getCrossCategories`), layer-resolved differential triples, anatomical concentration heatmaps |
+
+## Track 3: Scaling to atlas-size cohorts
+
+| Tutorial | Dataset | Covers |
+|---|---|---|
+| [04: Cytome on-disk guide](04_cytome_guide.md) | Slide-tags tonsil & 5k to 500k Xenium scaling | End-to-end on-disk `.cytome` workflow (`prepareLRInteraction`, `prepareLRBackground`, `runLARIS`), streaming COSG, bit-identical parity guarantee, isolated-process memory and wall-time scaling |
+
+## Ecosystem notes
+
+- For upstream spatial preprocessing (QC, normalization, clustering,
+  annotation, RNA regulon analysis, and visualization), see PIASO's
+  [spatial tutorials](https://piaso.org/tutorials/spatial-xenium/).
+- LARIS is part of the [PIASO](https://github.com/genecell/PIASO)
+  ecosystem: the tutorials use PIASO's figure styling and highlight
+  optional INFOG/GDR, `alignSpatialCoordinates`, and `getCrossCategories`
+  helpers where they fit, but **PIASO is not a required dependency**.
+  Every core LARIS workflow runs with LARIS alone, and optional packages
+  raise an informative install pointer only when explicitly requested.

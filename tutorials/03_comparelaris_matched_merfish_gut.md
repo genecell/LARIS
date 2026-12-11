@@ -1,11 +1,11 @@
 # compareLARIS tutorial: conditions at matched cell states (MERFISH gut atlas)
 
 The **matched estimator**: comparing conditions on the cell-level LR
-score matrices, at *matched cell states* — so a condition that merely has
+score matrices, at *matched cell states*, so a condition that merely has
 more of some cell type does not masquerade as a signalling change. The
 example is the public MERFISH atlas of the murine gut (2.1M cells,
 specific-pathogen-free vs germ-free mice), restricted here to the ileum.
-All outputs were produced by exactly this code with LARIS v0.12.0.
+All outputs were produced by exactly this code with LARIS v0.16.1.
 
 > **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
 > available, prefer `la.tl.compareLARISCounts`
@@ -24,7 +24,7 @@ coordinates).
 
 ## 1. Per-slice LR scores, kept at cell level
 
-As in the aggregate workflow, run `prepareLRInteraction` per slice — but
+As in the aggregate workflow, run `prepareLRInteraction` per slice, but
 keep the returned cell-level objects and concatenate them. The panel is
 receptor-focused (68% receptor but only 36% ligand coverage of the
 database), which is exactly the targeted-panel regime for
@@ -73,7 +73,7 @@ The matched estimator reads every mouse at a common set of cell-state
 anchors, so it needs one embedding computed over all cells together.
 `buildJointEmbedding` is the one-liner; `method='harmony'` (needs
 `harmonypy`), `method='gdr'` (PIASO's marker-guided reduction, needs
-`piaso` and a cluster column — the natural choice inside the PIASO
+`piaso` and a cluster column; the natural choice inside the PIASO
 ecosystem, typically after `piaso.tl.infog` normalization), or
 `method='pca'` (no extra dependency). On our validations the three gave
 near-identical comparison results, so this is preference, not
@@ -91,7 +91,7 @@ lr_all.obsm["X_joint"] = lr_all_expression.obsm["X_joint"]
 
 ## 3. Compare at matched states
 
-Same entry point as the aggregate estimator — the AnnData input selects
+Same entry point as the aggregate estimator: the AnnData input selects
 the matched one. Mice are the subjects; slices of one mouse are pooled
 into one profile.
 
@@ -104,7 +104,7 @@ cmp_, profiles = la.tl.compareLARIS(
 ```
 
 ```text
-matched: tested 984, 14 at FDR<0.05 | aggregate: tested 156, 2 at FDR<0.05
+matched: tested 871, 51 at FDR<0.05 (44 up, 7 down) | aggregate: tested 163, 0 at FDR<0.05
 ```
 
 ```python
@@ -116,13 +116,13 @@ la.pl.plotCompareLARIS(cmp_, condition_labels=("SPF", "germ-free"),
 ![volcano](images/tut03_volcano.png)
 
 The direction split is textbook microbiome immunology, recovered without
-any immunological input: adaptive-immune interactions **down** in
-germ-free (H2-Eb1::Cd4, the BAFF→TACI IgA axis Tnfsf13b::Tnfrsf13b,
-Il15::Il2rg), epithelial/developmental signalling **up** (Wnt→Fzd,
-Bmp8→Acvr2b, Tgfb3::Tgfbr2), plus the microbiota-dependent serotonin
-axis Slc6a4::Htr1d.
+any immunological input: adaptive-immune and microbiota-dependent axes
+are **down** in germ-free (`H2-Eb1::Cd4`, `Thy1::Adgre5`, `Thy1::Itgax`,
+`Il16::Cd4`, and the bile-acid sensor axis `Fgf15::Fgfr1`), while
+epithelial and developmental signalling is **up** (`Fgf1::Fgfr4`,
+`Tgfb2/3::Acvr1/Tgfbr2`, `Bmp8a/b::Acvr2b`, `Wnt2b/3/5a`, `Egf::Erbb2`).
 
-`profiles` (subjects × LR pairs) is the per-mouse view behind any hit —
+`profiles` (subjects × LR pairs) is the per-mouse view behind any hit;
 always look at it before trusting a call:
 
 ```python
@@ -159,11 +159,11 @@ piaso-tools >= 1.2.3.
 
 ## 4. Run both estimators and combine
 
-The two estimators answer different questions — the aggregate includes
-composition in the effect, the matched controls it away — and both can
-run on this cohort. `combineComparisons` merges them into one p-value
-per interaction with the **Cauchy combination test**, which stays valid
-even though the two share the data:
+The two estimators answer different questions (the aggregate includes
+composition in the effect, while the matched controls it away), and both
+can run on this cohort. `combineComparisons` merges them into one
+p-value per interaction with the **Cauchy combination test**, which
+stays valid even though the two share the data:
 
 ```python
 lr_cmp, _ = la.tl.compareLARIS(results_by_slice, conditionMap=...,
@@ -171,38 +171,45 @@ lr_cmp, _ = la.tl.compareLARIS(results_by_slice, conditionMap=...,
                                sampleToSubject=...)     # aggregate
 combined = la.tl.combineComparisons(lr_cmp, cmp_,
                                     suffixes=("_agg", "_mat"))
-combined[combined.pvalue_fdr < .05]
+combined[combined.pvalue_fdr < .05].sort_values("pvalue_combined").head(10)
 ```
 
 ```text
 interaction_name  log_diff_agg  log_diff_mat  pvalue_combined  pvalue_fdr  concordant
-     Fgf1::Fgfr4        0.0156        0.1108           0.0002      0.0153        True
-     H2-Eb1::Cd4       -0.4025       -0.3856           0.0002      0.0153        True
-   Tgfb3::Tgfbr2        2.9959        0.3938           0.0003      0.0153        True
-     Thy1::Itgam        0.2021       -0.0112           0.0012      0.0430       False
-   Tgfb2::Tgfbr2        0.3657        0.2653           0.0014      0.0430        True
-    Tgfb3::Acvr1        0.8733        0.1122           0.0018      0.0460        True
+     Fgf1::Fgfr4        0.0146        0.1109           0.0001      0.0074        True
+     H2-Eb1::Cd4       -0.4563       -0.4227           0.0001      0.0074        True
+     Fgf1::Fgfr3       -0.0014        0.0763           0.0002      0.0108       False
+    Tgfb3::Acvr1        0.8060        0.0970           0.0003      0.0108        True
+    Tgfb2::Acvr1        0.0591        0.0676           0.0006      0.0161        True
+   Bmp8a::Acvr2b        0.0081        0.0658           0.0007      0.0161        True
+    Thy1::Adgre5       -0.0094       -0.1023           0.0007      0.0161        True
+     Thy1::Itgax       -0.0101       -0.0672           0.0008      0.0164        True
+   Tgfb2::Tgfbr2        0.3069        0.2909           0.0009      0.0164        True
+   Tgfb3::Tgfbr2        2.8765        0.4174           0.0012      0.0176        True
 ```
 
-`concordant` flags whether the two effects agree in sign. The concordant
-hits (H2-Eb1::Cd4 with nearly identical effects in both estimators, the
-Tgfb axes) are the strongest claims; a discordant hit like Thy1::Itgam —
-aggregate-positive, matched-null — is telling you the change is
-*compositional*, which is biology too, just a different kind.
+In total, 26 interactions pass combined FDR < 0.05 (24 of 26
+concordant). `concordant` flags whether the two effects agree in sign.
+The concordant hits (`H2-Eb1::Cd4` with nearly identical effects in both
+estimators, the `Tgfb2`/`Tgfb3` axes, `Bmp8a::Acvr2b`, `Wnt2b::Fzd8`)
+are the strongest claims; a discordant row like `Fgf1::Fgfr3`
+(near-zero aggregate, positive matched) highlights where composition and
+within-state signalling pull in opposite directions.
 
 ## Notes
 
 - **Which estimator, when**: the `compareLARIS` docstring carries the
-  full comparison table. Short version — aggregate when you only have
-  result tables or need sender→receiver claims; matched when cell-level
-  data exists, compositions may differ, or n is small and power matters.
+  full comparison table. Short version: aggregate when you only have
+  result tables or need sender-to-receiver claims; matched when
+  cell-level data exist, compositions may differ, or n is small and
+  power matters.
 - **Memory**: the matched estimator streams per subject, so peak memory
-  follows the largest mouse, not the cohort — atlas-scale objects are
+  follows the largest mouse, not the cohort; atlas-scale objects are
   fine.
-- **Negative controls**: with ≥4 subjects in a condition, re-run with a
+- **Negative controls**: with >=4 subjects in a condition, re-run with a
   within-condition split (2 vs 2 mice relabelled as pseudo-conditions)
-  through the same call — it should return ~nothing. This caught two
-  earlier designs of this estimator; make it a habit.
+  through the same call; it should return almost nothing. This caught
+  two earlier designs of this estimator; make it a habit.
 - **Paired donors and covariates:** Score-level `compareLARIS` does not
   fit covariates and rejects a donor contributing samples to both
   conditions. If you have raw integer counts, use

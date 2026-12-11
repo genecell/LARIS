@@ -1,11 +1,11 @@
 # compareLARIS tutorial: conditions from per-sample results (Visium myocardial infarction)
 
 Comparing LARIS results across conditions with the **aggregate
-estimator**: per-sample `runLARIS` tables in, statistics out — no merged
-object, no raw data needed at comparison time. The example is the public
-Kuppe et al. myocardial-infarction Visium cohort (human hearts; ischemic-
-zone and control slides). All outputs were produced by exactly this code
-with LARIS v0.12.0.
+estimator**: per-sample `runLARIS` tables in, statistics out (no merged
+object and no raw data needed at comparison time). The example is the
+public Kuppe et al. myocardial-infarction Visium cohort (human hearts;
+ischemic-zone and control slides). All outputs were produced by exactly
+this code with LARIS v0.16.1.
 
 > **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
 > available, prefer count-based testing via `la.tl.compareLARISCounts`
@@ -16,14 +16,14 @@ with LARIS v0.12.0.
 > normalized scores are available.
 
 **Data**: Kuppe et al. 2022, *Spatial multi-omic map of human myocardial
-infarction* — Visium slides available via cellxgene (collection
+infarction*: Visium slides available via cellxgene (collection
 `8191c283`) as per-slide `.h5ad` files with spatial coordinates and cell
 type annotations.
 
 ## 1. Run LARIS per slide
 
 Each slide is one sample; run the standard pipeline per slide and keep
-the cell-type results table. p-values can be skipped here — the
+the cell-type results table. P values can be skipped here, because the
 comparison does its own inference across subjects.
 
 ```python
@@ -47,12 +47,14 @@ for slide in slides:                       # e.g. IZ_P3, control_P1, ...
 
 ## 2. Compare ischemic zone vs control
 
-`compareLARIS` takes the results dict plus two maps: sample → condition
-and sample → subject. **The subject map matters**: several slides can
+`compareLARIS` takes the results dict plus two maps: sample to condition
+and sample to subject. **The subject map matters**: several slides can
 come from one patient, and slices of one subject are averaged before
-testing so the patient — not the slide — is the unit of inference.
+testing so the patient, not the slide, is the unit of inference.
 Per-sample score scales (LARIS's own rescaling, depth, batch) cancel
-exactly through the internal centring, so raw result tables can be
+through median-of-ratios size-factor centring (`logPseudocount='sizefactor'`,
+falling back to the scale-equivariant `'auto'` floor when too few rows
+are jointly non-zero across all samples), so raw result tables can be
 compared directly.
 
 ```python
@@ -64,7 +66,7 @@ lr_cmp, triple_cmp = la.tl.compareLARIS(
 ```
 
 ```text
-tested 974 LR pairs; 28 at FDR<0.05
+tested 880 LR pairs; 73 at FDR<0.05
 ```
 
 ```python
@@ -75,25 +77,30 @@ lr_cmp[lr_cmp.pvalue.notna()].nsmallest(6, "pvalue")[
 
 ```text
 interaction_name  log_diff  pvalue  pvalue_fdr  n_detected_ref  n_detected_alt
-   ALDH1A3::RXRA    1.5195     0.0      0.0040               2               4
-     ADM::CALCRL    2.1314     0.0      0.0040               1               4
-      ADM::RAMP2    2.1464     0.0      0.0040               1               4
-       PGF::FLT1    1.7115     0.0      0.0049               4               4
-      ADM::RAMP1    2.9775     0.0      0.0049               1               4
-      ADM::RAMP3    1.3265     0.0      0.0061               1               4
+     ANXA1::FPR1    2.4052     0.0      0.0005               4               4
+    TGFB1::ACVR1    1.2861     0.0      0.0005               4               4
+     SPP1::ITGA5    2.0118     0.0      0.0005               4               4
+    THBS2::ITGA3    1.4416     0.0      0.0010               4               4
+      SPP1::CD44    2.0320     0.0      0.0010               4               4
+       TNC::SDC4    1.6921     0.0      0.0010               4               4
 ```
 
-The leading axis is adrenomedullin to its receptors
-(ADM::CALCRL/RAMP1/2/3) — the hypoxia-induced vasodilator programme —
-alongside PGF::FLT1 (ischaemic angiogenesis): canonical post-infarct
-biology, up in the ischemic zone in every patient.
+The leading axes are canonical post-infarct remodeling programmes,
+upregulated in the ischemic zone in every patient: annexin A1-FPR1
+(`ANXA1::FPR1`, myeloid infiltration and inflammatory resolution),
+`TGFB1::ACVR1` (fibrotic remodeling), osteopontin (`SPP1::ITGA5`,
+`SPP1::CD44`, macrophage-to-fibroblast activation), and matricellular
+injury signals (`THBS2::ITGA3`, `TNC::SDC4`).
 
 The `n_detected_*` columns report in how many subjects each interaction
-was seen at all. When one condition never detects an interaction, the
-t-test would be meaningless (it would compare real scores to a column of
-floor values), so those rows are automatically tested with **Fisher's
-exact test on the detection counts** instead (`test_method =
-'fisher_detection'`).
+was detected at all. By default (`routing='all_subjects'`), only rows
+detected in every subject of the contrast enter the continuous
+trend-moderated t-test (`test_method = 'moderated_t'`); rows absent in
+one or more subjects are routed automatically to **Fisher's exact test
+on the subject detection counts** (`test_method = 'fisher_detection'`)
+with a label-blind Tarone pre-filter before Benjamini-Hochberg
+correction, preventing arbitrary pseudocount floors from driving
+spurious t-statistics.
 
 ## 3. Volcano
 
@@ -113,39 +120,46 @@ coordinates):
 
 ```python
 import piaso
-piaso.pl.plot_embeddings_split(lr_all, color="ADM::RAMP1",
-                               splitby="slide", basis="spatial", ncol=4)
+piaso.pp.alignSpatialCoordinates(lr_all, groupby="slide",
+                                 spatial_key="spatial",
+                                 key_added="spatial_aligned")
+piaso.pl.plot_embeddings_split(lr_all, color="SPP1::CD44",
+                               splitby="slide", basis="spatial_aligned",
+                               ncol=4)
 ```
 
 ![spatial split](images/tut02_spatial_split.png)
 
-ADM::RAMP1, the top adrenomedullin hit, is near-absent in the control
-slides and broadly active through the ischemic tissue.
+`SPP1::CD44`, one of the leading osteopontin remodeling hits
+(`FDR = 0.0010`), is near-absent in the control slides and forms sharp
+high-activity remodeling foci in the ischemic myocardium.
 
 `triple_cmp` holds the same statistics per (sender, receiver, LR) triple
-for directional cell-type claims; `plotCompareLARIS(triple_cmp,
-sender=..., receiver=...)` draws one cell-type pair of it.
+(36,846 tested triples, 98 at FDR < 0.05) for directional cell-type
+claims; `plotCompareLARIS(triple_cmp, sender=..., receiver=...)` draws
+one cell-type pair of it.
 
 ## Notes
 
 - **What this estimator measures**: change in the subject's interaction
   profile, cell-type composition *included*. If composition itself may
   differ between conditions, see the
-  [matched estimator tutorial](03_comparelaris_matched_merfish_gut.md) —
-  and consider running both and combining
-  (`la.tl.combineComparisons`).
-- **Effect sizes** (`log_diff`) are differences of per-sample-centred
-  log scores, so they are invariant to any per-sample multiplicative
-  factor — including the per-run rescaling of `interaction_score` — via
-  the scale-equivariant floor (`logPseudocount='auto'`). That invariance
-  is what "works at any sparsity" means: the *same* interaction stays
-  comparable across samples however sparse they are. It does **not**
-  make `log_diff` comparable *between different interactions*. A pair
-  detected in a handful of cells can post a large `log_diff` from very
-  little evidence, so read it next to `n_detected_ref` and
-  `n_detected_alt`, and rank by `pvalue_fdr` rather than by effect size
-  alone.
+  [matched estimator tutorial](03_comparelaris_matched_merfish_gut.md)
+  (and consider running both and combining with
+  `la.tl.combineComparisons`), or use
+  [count-based `compareLARISCounts`](09_comparelaris_counts.md) when raw
+  counts are available.
+- **Effect sizes** (`log_diff`) are differences of size-factor-centred
+  log scores (`logPseudocount='sizefactor'`, or the scale-equivariant
+  `'auto'` floor when fewer than 20 rows are jointly non-zero across all
+  samples), so they are invariant to any per-sample multiplicative
+  factor, including the per-run rescaling of `interaction_score`. That
+  keeps the *same* interaction comparable across samples, but does
+  **not** make `log_diff` comparable *between different interactions*.
+  Always read `log_diff` next to `n_detected_ref` and `n_detected_alt`,
+  and rank by `pvalue_fdr` rather than by effect size alone.
 - **Fixing the tested set**: `universe=[...]` restricts testing and the
-  FDR burden to a named interaction list — useful for pre-registered
-  hypotheses or for making two runs answer over identical hypotheses.
-  Effect sizes are unaffected (the centring always uses the full data).
+  FDR burden to a named interaction list, which is useful for
+  pre-registered hypotheses or for making two runs answer over identical
+  hypotheses. Effect sizes are unaffected (the centring always uses the
+  full data).
