@@ -7,6 +7,14 @@ example is the public MERFISH atlas of the murine gut (2.1M cells,
 specific-pathogen-free vs germ-free mice), restricted here to the ileum.
 All outputs were produced by exactly this code with LARIS v0.12.0.
 
+> **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
+> available, prefer `la.tl.compareLARISCounts`
+> ([tutorial 09](09_comparelaris_counts.md)) for count-based differential
+> testing with exact depth normalization, native paired/covariate designs,
+> and total (`U`) vs spatial-niche matched (`M`) estimands on one `log2fc`
+> scale. Use score-level `compareLARIS` below when working from normalized
+> cell-level LR scores.
+
 **Data**: An image-based transcriptomics atlas of the murine gut
 (Cell Host & Microbe 2026); MERFISH measurements on Dryad,
 [doi:10.5061/dryad.p5hqbzm0z](https://doi.org/10.5061/dryad.p5hqbzm0z)
@@ -195,6 +203,9 @@ aggregate-positive, matched-null — is telling you the change is
   within-condition split (2 vs 2 mice relabelled as pseudo-conditions)
   through the same call — it should return ~nothing. This caught two
   earlier designs of this estimator; make it a habit.
-- A donor contributing samples to *both* conditions is rejected with
-  instructions (give condition-specific subject labels and interpret
-  accordingly).
+- **Paired donors and covariates:** Score-level `compareLARIS` does not
+  fit covariates and rejects a donor contributing samples to both
+  conditions. If you have raw integer counts, use
+  `la.tl.compareLARISCounts(..., subjectKey="sample", covariates=["patient"])`
+  for native paired-donor or batch blocking (see
+  [tutorial 09](09_comparelaris_counts.md)).

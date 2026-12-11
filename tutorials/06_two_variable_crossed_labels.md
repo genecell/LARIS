@@ -153,7 +153,10 @@ per-LR calls come from Level 1 or from tutorial 03's matched estimator.)
   combinations first.
 - Strategy 2 (subset to one region, then `compareLARIS` within it) is
   preferable when only one region is of interest, since it avoids the
-  group explosion entirely.
+  group explosion entirely. When raw counts are available and you want to
+  compare multiple sub-slide regions or lesions directly (with optional
+  slide blocking), see `la.tl.compareLARISCounts(..., regionKey=..., covariates=["slide"])`
+  in [tutorial 09](09_comparelaris_counts.md).
 - Deconvolved data: LARIS uses discrete labels, so with per-spot
   proportions use the dominant label per spot; where one cell type
   dominates everywhere, region or cluster labels usually carry more

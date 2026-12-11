@@ -7,6 +7,14 @@ Kuppe et al. myocardial-infarction Visium cohort (human hearts; ischemic-
 zone and control slides). All outputs were produced by exactly this code
 with LARIS v0.12.0.
 
+> **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
+> available, prefer count-based testing via `la.tl.compareLARISCounts`
+> ([tutorial 09](09_comparelaris_counts.md)) for exact sequencing-depth
+> equivariance, non-LR composition normalization, covariates/paired donors,
+> and unified total (`U`) vs niche-matched (`M`) inference. Use score-level
+> `compareLARIS` below when only pre-computed `runLARIS` tables or
+> normalized scores are available.
+
 **Data**: Kuppe et al. 2022, *Spatial multi-omic map of human myocardial
 infarction* — Visium slides available via cellxgene (collection
 `8191c283`) as per-slide `.h5ad` files with spatial coordinates and cell
