@@ -3,7 +3,7 @@
 `runLARIS` ranks interactions by score whether or not you ask for
 p-values. This tutorial is about the p-value: what question it answers,
 how to compute one, and how to read the result honestly. All outputs
-were produced by exactly this code with LARIS v0.16.1 on the Slide-tags
+were produced by exactly this code with LARIS v0.16.2 on the Slide-tags
 tonsil (Zenodo
 [10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)).
 
@@ -137,27 +137,27 @@ res.head(8)[["sender", "receiver", "interaction_name", "interaction_score",
 ```
 
 ```text
-    sender            receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
-       MRC               T_CD4      CCL21::CCR7           0.138095 0.000025     0.004162     0.005000       0.004975
-       MRC               T_CD4      CCL19::CCR7           0.099066 0.000025     0.004162     0.004975       0.004975
-   B_naive            FDC_LZDZ       FCER2::CR2           0.072682 0.000025     0.004950     0.004975       0.009950
-  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054535 0.000025     0.011050     0.070000       0.004975
-  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027440 0.000025     0.011050     0.095000       0.004975
-macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023164 0.000025     0.009825     0.009950       0.004975
-  FDC_LZDZ              plasma      WNT5A::FZD6           0.012429 0.000025     0.014575     0.004975       0.004975
-  B_memory                 mDC   SEMA7A::PLXNC1           0.137343 0.000025     0.005025     0.004975       0.004975
+  sender receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
+     MRC    T_CD4      CCL21::CCR7           0.162108 0.000025     0.008200     0.005000       0.004975
+ B_naive FDC_LZDZ       FCER2::CR2           0.093707 0.000025     0.004950     0.004975       0.009950
+FDC_LZDZ FDC_LZDZ      NRG1::ITGB4           0.070705 0.000025     0.011075     0.070000       0.004975
+FDC_LZDZ FDC_LZDZ     LAMA3::ITGB4           0.035266 0.000025     0.011075     0.095000       0.004975
+B_memory      mDC   SEMA7A::PLXNC1           0.113100 0.000025     0.005025     0.004975       0.004975
+B_memory    T_CD8    COL4A3::ITGA1           0.041447 0.000025     0.004075     0.005000       0.015000
+     MRC FDC_LZDZ          C3::CR2           0.037508 0.000025     0.012075     0.004975       0.004975
+     MRC      MRC     EFNA5::EPHA3           0.005977 0.000025     0.013150     0.009950       0.004975
 ```
 
 With `sort_by="p_value"` the results come **ordered by p-value, ties by
 score**, so the head of the table is the strongest evidence; the
-default, `sort_by="interaction_score"`, ranks by strength. 54
-interactions pass FDR < 0.05 (49 distinct LR pairs), 129 the second tier
-FDR < 0.10, and 10 FDR < 0.01. CCL19 and CCL21 from marginal reticular
+default, `sort_by="interaction_score"`, ranks by strength. 48
+interactions pass FDR < 0.05 (43 distinct LR pairs), 131 the second tier
+FDR < 0.10, and 8 FDR < 0.01. CCL19 and CCL21 from marginal reticular
 cells to CCR7-expressing CD4 T cells is the chemokine axis that
 positions T cells in the T zone. `C3::CR2` from marginal reticular cells
 to follicular dendritic cells is the germinal-centre antigen-trapping
-axis (FDR 0.013), and `PDCD1LG2::PDCD1` from macrophages to follicular
-helper T cells is the PD-1 checkpoint (FDR 0.0098). None was supplied as
+axis (FDR 0.012), and `PDCD1LG2::PDCD1` from macrophages to follicular
+helper T cells is the PD-1 checkpoint (FDR 0.018). None was supplied as
 prior knowledge.
 
 **`ligand_rank` and `receptor_rank` say which partner carries a call.**
@@ -167,17 +167,17 @@ pairs scoring at least as high) / (1 + number of valid pairs), so
 1/201 ≈ 0.005 means the ligand beats all of its peers given its
 partner. `receptor_rank` is the same from the receptor's side. They
 are descriptive, with a resolution of 1/(k + 1), not tests. Of the
-54 calls, 44 rank within the top 5% on both sides; 10
+48 calls, 40 rank within the top 5% on both sides; 8
 lean on one partner:
 
 ```text
-  sender     receiver    interaction_name  p_value_fdr  ligand_rank  receptor_rank
-FDC_LZDZ     FDC_LZDZ         NRG1::ITGB4       0.0110       0.0700         0.0050
-FDC_LZDZ     FDC_LZDZ        LAMA3::ITGB4       0.0110       0.0950         0.0050
-FDC_LZDZ T_double_neg        COL9A2::CD44       0.0428       0.0050         0.1194
-      NK     B_memory TNFSF13B::TNFRSF13B       0.0289       0.0796         0.0050
-FDC_LZDZ          mDC           FN1::CD44       0.0420       0.0050         0.0746
-FDC_LZDZ     FDC_LZDZ        LAMB1::ITGB4       0.0398       0.0547         0.0050
+  sender            receiver interaction_name  p_value_fdr  ligand_rank  receptor_rank
+FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4       0.0111       0.0700         0.0050
+FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4       0.0111       0.0950         0.0050
+FDC_LZDZ        T_double_neg     COL9A2::CD44       0.0474       0.0050         0.1095
+FDC_LZDZ            FDC_LZDZ     LAMB1::ITGB4       0.0443       0.0547         0.0050
+ B_naive T_follicular_helper     FCER2::ITGAV       0.0345       0.0050         0.0846
+ B_naive T_follicular_helper     FCER2::ITGB2       0.0345       0.0050         0.0995
 ```
 
 `NRG1::ITGB4` within follicular dendritic cells is carried by ITGB4: 7%
@@ -230,26 +230,28 @@ what the parameter does and does not change:
 
 | `n_matched_genes` | floor | FDR < 0.05 | FDR < 0.01 | FDR < 0.10 |
 |---|---|---|---|---|
-| 10 | 9.9e-3 | 14 | 0 | 78 |
-| 30 | 1.1e-3 | 50 | 0 | 144 |
-| 100 | 1.0e-4 | 46 | 4 | 120 |
-| 150 | 4.4e-5 | 49 | 8 | 119 |
-| **200 (`'auto'` here)** | **2.5e-5** | **54** | **10** | **129** |
-| 300 | 1.1e-5 | 51 | 13 | 169 |
+| 10 | 9.9e-3 | 17 | 0 | 95 |
+| 30 | 1.1e-3 | 54 | 0 | 125 |
+| 100 | 1.0e-4 | 38 | 4 | 119 |
+| 150 | 4.4e-5 | 36 | 7 | 105 |
+| **200 (`'auto'` here)** | **2.5e-5** | **48** | **8** | **131** |
+| 300 | 1.1e-5 | 50 | 9 | 184 |
 
 At `k = 10` the floor is 1/101, so **a single interaction can never be
 called**: Benjamini-Hochberg would need its p-value to be at most
 0.05/m. Calls appear only where a fifth or more of a sender-receiver
-pair's tested interactions sit at the floor together (14 at FDR < 0.05
+pair's tested interactions sit at the floor together (17 at FDR < 0.05
 here) - arithmetic about ties, not resolution. The strict column shows
 the resolution directly: FDR < 0.01 needs a floor well below 0.01/m, and
-its calls rise with `k`, from 0 at `k = 30` to 10 at `k = 200` and 13 at
-`k = 300`. The FDR < 0.05 column barely moves from `k = 30` on (46 to
-54), and it is not monotone: each `k` is a different null (wider matched
+its calls rise with `k`, from 0 at `k = 30` to 8 at `k = 200` and 9 at
+`k = 300`. The FDR < 0.05 column moves between 36 and 54 from `k = 30`
+on, and it is not monotone: each `k` is a different null (wider matched
 sets, more non-zero pseudo-pairs, a different support floor and so a
 different set of tested interactions), and the FDR guarantee holds at
-every one of them. This knob sets the *resolution* of the p-value, and
-it has to be reported.
+every one of them. Most calls sit close to the 0.05 cut, and calls that
+share a sender-receiver pair tend to pass or fail Benjamini-Hochberg
+together as `k` changes the null. This knob sets the *resolution* of the
+p-value, and it has to be reported.
 
 `n_pool` (default 4,000) sets how many genes the matched sets are drawn
 from. The Gram tables are quadratic in the pool, so this is the memory
@@ -294,7 +296,7 @@ tissue-wide FDR column.
 
 **Two tiers.** `p_value_fdr < 0.05` are the calls; `< 0.10` is a useful
 second tier, as long as it is labelled as such. On this tonsil the
-second tier adds 75 interactions; random gene pairs scored the
+second tier adds 83 interactions; random gene pairs scored the
 same way get 1 call at 0.05 and 2 at 0.10
 ([§6](#the-control-that-does-apply)).
 
@@ -318,14 +320,14 @@ Benjamini-Hochberg adjustment, when at least
   gate, the non-zero part of the null can come from a single matched
   gene's row or column of the `k x k` cross, and a tiny observed score
   beats an otherwise all-zero null. On this tonsil, without the floor
-  (`min_null_support=0`), 95 interactions pass FDR < 0.05;
-  63 of them come from rows with fewer than 400 non-zero
-  pseudo-pairs (median 54), with a median score of
-  0.0003 against 0.017 for the rest. Those are
+  (`min_null_support=0`), 84 interactions pass FDR < 0.05;
+  55 of them come from rows with fewer than 400 non-zero
+  pseudo-pairs (median 49), with a median score of
+  0.0003 against 0.015 for the rest. Those are
   calls about clearing the detection gate, not about the interaction.
 
-Here 57,097 of the 389,060 rows are tested; 70,581 rows have a thin null
-(1 to 399 non-zero pseudo-pairs), only 404 of them with a positive
+Here 54,990 of the 389,060 rows are tested; 72,610 rows have a thin null
+(1 to 399 non-zero pseudo-pairs), only 419 of them with a positive
 score. Pass `min_null_support=0` to test every row whose null is not
 identically zero.
 
@@ -333,8 +335,8 @@ identically zero.
 structure to find - random counts, random coordinates, random labels -
 the test returns essentially nothing: on this tonsil, with every gene's
 counts permuted across cells, 1 of 389,060 interactions is called at FDR
-< 0.05, and among the tested interactions 0.7% of p-values fall at or
-below 0.05 (0.11% at or below 0.01): conservative. On data with a
+< 0.05, and among the tested interactions 0.8% of p-values fall at or
+below 0.05 (0.12% at or below 0.01): conservative. On data with a
 planted spatially coherent interaction it recovers it with a small
 p-value. Both are pinned in the test suite (`test_calibration_on_noise`,
 `test_power_on_planted_signal`), and that pair is the calibration
@@ -370,7 +372,7 @@ genes (HDC (8), PTPRC (20), CYP19A1 (40), CD74 (46), EREG (134), CXCL2
 (142)), in 3,332 rows, none of them a call. On a targeted panel of a few
 hundred genes it is common (57 of 399 LR genes on a 943-gene MERFISH
 colon panel), and the truncation is what keeps those rows calibrated:
-under a pure null 2.6% of their p-values fall at or below 0.05. Earlier
+under a pure null 2.8% of their p-values fall at or below 0.05. Earlier
 versions filled the short side from the other side instead, which biased
 those nulls (2.9x nominal at 0.05 on a Visium HD pure null).
 
@@ -426,16 +428,16 @@ genuinely co-expressed genes. Measured on the Slide-tags tonsil:
 
 | tonsil | FDR < 0.05 | FDR < 0.01 | FDR < 0.10 |
 |---|---|---|---|
-| real labels | 54 | 10 | 129 |
-| labels shuffled | 8 | 2 | 15 |
-| coordinates shuffled | 49 | 6 | 240 |
+| real labels | 48 | 8 | 131 |
+| labels shuffled | 8 | 2 | 12 |
+| coordinates shuffled | 36 | 7 | 204 |
 
 The two controls behave very differently, and the difference is the
 point. Shuffling **labels** destroys the cell-type structure the score
-is built on, and the calls collapse - to 15% of the real-label count
-here, and from 83 to 0 on a Visium HD mouse brain. Shuffling
-**coordinates** barely moves the count at FDR < 0.05 (54 to 49) and
-raises it at FDR < 0.10 (129 to 240): intermingling the cell types
+is built on, and the calls collapse - to 17% of the real-label count
+here, and from 88 to 0 on a Visium HD mouse brain. Shuffling
+**coordinates** lowers the count at FDR < 0.05 by a quarter (48 to 36)
+and raises it at FDR < 0.10 (131 to 204): intermingling the cell types
 removes the co-localization penalty that kept pairs of non-adjacent cell
 types down, and the comparison itself survives - because the null is
 rebuilt in the same shuffled world, so both the observed pair and its
@@ -473,7 +475,7 @@ find**, and a gene set with **no pairing to find**:
 - **Random gene pairs are rarely called.** 2,000 random pairs of genes
   outside the database (detected in at least 20 cells), scored in the
   real tissue with the real labels and their own background, give 1
-  call at FDR < 0.05 and 2 at FDR < 0.10, against 54 and 129
+  call at FDR < 0.05 and 2 at FDR < 0.10, against 48 and 131
   for the database.
 
 Those together are the calibration story: the test finds structure that
@@ -487,8 +489,8 @@ It is tempting to read that as a pass/fail control — every decoy pair is
 "wrong", so surely a calibrated run should return almost none of them.
 
 **It does not, and that is not a defect.** On the tonsil data a rewired
-database gets 18 calls at FDR < 0.05 where the real one gets 54 (3
-against 10 at FDR < 0.01). The reason is the subject of the next
+database gets 19 calls at FDR < 0.05 where the real one gets 48 (2
+against 8 at FDR < 0.01). The reason is the subject of the next
 section: the p-value tests how a pair's expression is *arranged*, and a
 rewired pair of two genes with the same marker structure is arranged
 just as well. The decoy is therefore a **measurement of what the
@@ -527,11 +529,10 @@ TARGET-DECOY REPORT — what the database contributes
   from the data. A rewired database scored the same way shows how much
   of the result chance pairing alone reproduces here.
 
-FDR < 0.05   real database      54 calls   |  rewired      18   |
-estimated pairing-FDR 0.38 FDR < 0.01   real database      10 calls   |
-rewired       3   |  estimated pairing-FDR 0.43
+  FDR < 0.05   real database      48 calls   |  rewired      19   |  estimated pairing-FDR 0.45
+  FDR < 0.01   real database       8 calls   |  rewired       2   |  estimated pairing-FDR 0.40
 
-  Best attainable pairing-FDR on this dataset: 0.306
+  Best attainable pairing-FDR on this dataset: 0.459
   Read as: of the calls at this threshold, roughly this fraction are
   matched by a database whose pairings are random. High values do not
   mean the interactions are absent - they mean the DATA cannot
@@ -540,9 +541,9 @@ rewired       3   |  estimated pairing-FDR 0.43
 ==================================================================
 ```
 
-The estimated pairing-FDR is 0.38 at FDR < 0.05 and 0.43 at FDR < 0.01:
-a database whose pairings are random reproduces about two in five of the
-calls, and that is the honest number. It does **not** mean the
+The estimated pairing-FDR is 0.45 at FDR < 0.05 and 0.40 at FDR < 0.01:
+a database whose pairings are random reproduces two in five to nearly
+half of the calls, and that is the honest number. It does **not** mean the
 interactions are absent — `C3::CR2` between marginal reticular cells and
 follicular dendritic cells is real germinal-centre biology. It means the
 *data* cannot distinguish that pairing from a comparable one: C3 marks
@@ -566,8 +567,8 @@ identical and one `prepareLRBackground` serves both runs.
 runs, using the older resampled-pair null, and returns what it always
 returned. It now warns that it does, because the two tests call
 different interactions: on the tonsil data of
-[tutorial 01](01_laris_slidetags_tonsil.md) the plain call gives 219
-calls at FDR < 0.05 and the matched-gene test 54, with 5 in common. The
+[tutorial 01](01_laris_slidetags_tonsil.md) the plain call gives 185
+calls at FDR < 0.05 and the matched-gene test 48, with 3 in common. The
 older null has a coarse support and should not be used for new work —
 see the v0.12.0 and v0.13.0 release notes.
 

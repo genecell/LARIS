@@ -3,9 +3,11 @@
 Markdown tutorials with executed code and embedded output figures: no
 website build needed, readable on GitHub, in an editor, or by a coding
 agent. Every number, table, and figure across all 9 tutorials was
-executed end to end with **LARIS v0.16.1** on the named public datasets
+executed end to end with **LARIS v0.16.2** on the named public datasets
 (including exact matched-gene nulls via `prepareLRBackground` in all
-single-sample tutorials).
+single-sample tutorials). Tutorial 09 and the run times quoted in
+tutorials 04, 05, 07 and 08 date from v0.16.1, which v0.16.2 does not
+change.
 
 The tutorials are organized into three progressive tracks. File names
 keep their original numeric prefixes (`01` through `09`) so existing

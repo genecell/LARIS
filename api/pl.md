@@ -102,7 +102,7 @@ la.pl.plotCCCNetwork(
     laris_results,
     cell_type_of_interest,
     interaction_direction='sending',
-    data,
+    data=None,
     n_top=3000,
     edge_width_scale=30,
     interaction_cutoff=0.0,
@@ -141,7 +141,7 @@ represents the cumulative interaction strength.
 | `laris_results` | pd.DataFrame | DataFrame containing LARIS results |
 | `cell_type_of_interest` | str | Cell type to focus on (e.g., "B_cell", "T_cell") |
 | `interaction_direction` | {'sending', 'receiving'}, default='sending' | Direction to filter:<br>• 'sending' : Show outgoing interactions from cell_type_of_interest<br>• 'receiving' : Show incoming interactions to cell_type_of_interest |
-| `data` | AnnData, str or cytome dataset, optional | Expression object whose cell-type colours (`uns['<groupby>_colors']`) colour the nodes. |
+| `data` | AnnData, str or cytome dataset, default=None | Expression object whose cell-type colours (`uns['<groupby>_colors']`) colour the nodes. |
 | `n_top` | int, default=3000 | Number of top-scoring interactions (by `interaction_score`) if no filters are applied |
 | `edge_width_scale` | float, default=30 | Scaling factor for edge thickness based on interaction score |
 | `interaction_cutoff` | float, default=0.0 | Minimum interaction score threshold |
@@ -235,7 +235,7 @@ scores or total interaction counts.
 | Parameter | Type | Description |
 |---|---|---|
 | `laris_results` | pd.DataFrame | DataFrame containing LARIS interaction results |
-| `data` | AnnData, str or cytome dataset, optional | Expression object whose cell-type colours (`uns['<groupby>_colors']`) colour the nodes. |
+| `data` | AnnData, str or cytome dataset | Expression object whose cell-type colours (`uns['<groupby>_colors']`) colour the nodes. Required. |
 | `cutoff` | float, default=0 | Minimum threshold for including an edge |
 | `n_top` | int, default=3000 | Number of top-scoring interactions (by `interaction_score`) if no filters are applied |
 | `groupby` | str, default='cell_type' | Column in adata.obs containing cell type labels |
@@ -594,7 +594,7 @@ la.pl.plotCCCSpatial(
     verbosity=2,
     return_fig=False,
     color_by='cell_type',
-    data,
+    data=None,
     library_id=None,
     img_key='hires',
     library_key=None,
@@ -635,7 +635,7 @@ with options to highlight specific cell types or all expressing cells.
 | `verbosity` | int, default=2 | Verbosity level |
 | `return_fig` | bool, default=False | If True, return the figure object. |
 | `color_by` | {'cell_type', 'score'}, default='cell_type' | 'cell_type' highlights the expressing cells by their cell type (the modes above); 'score' colours every cell by its interaction score, optionally over a tissue image. |
-| `data` | AnnData, str or cytome dataset, optional | The expression object, searched for a tissue image (scanpy-style `uns['spatial']` or a cytome's stored images) before `lr_data`. |
+| `data` | AnnData, str or cytome dataset, default=None | The expression object, searched for a tissue image (scanpy-style `uns['spatial']` or a cytome's stored images) before `lr_data`. |
 | `library_id` | str, optional | Which library's image to draw when several have one. |
 | `img_key` | str, default='hires' | Which stored image of the library to draw ('hires', 'lowres', ...). |
 | `library_key` | str, optional | Column of `.obs` naming each cell's library; when several libraries have images, the one the plotted cells belong to is used. |

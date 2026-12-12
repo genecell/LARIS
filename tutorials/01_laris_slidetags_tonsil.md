@@ -4,7 +4,7 @@ The core LARIS pipeline on the Slide-tags human tonsil dataset: compute
 spatially diffused ligand-receptor scores, identify spatially specific
 interactions per sender-receiver cell-type pair, test them against
 expression-matched gene pairs, and visualize them. All outputs shown
-were produced by exactly this code with LARIS v0.16.1 defaults.
+were produced by exactly this code with LARIS v0.16.2 defaults.
 
 **Data**: the annotated tonsil object (`adata_tonsil.h5ad`, 5,695 cells ×
 25,583 genes, with `obsm['X_spatial']` and `obs['cell_type']`) is
@@ -109,12 +109,12 @@ laris_lr, res = la.tl.runLARIS(
 ```text
 Input data: 5695 cells × 1985 LR pairs
   ✓ Identified 1985 top spatially-specific LR pairs
-  - Scaling factor: 0.249572 (based on top 100 scores)
+  - Scaling factor: 0.464701 (based on top 100 scores)
   - Tested: interactions whose null has at least 400 non-zero pseudo-pairs; Benjamini-Hochberg within each sender-receiver pair
-  - Interactions tested: 57,097
-  - FDR < 0.01: 10 (0.00%)
-  - FDR < 0.05: 54 (0.01%)
-  - FDR < 0.10: 129 (0.03%)
+  - Interactions tested: 54,990
+  - FDR < 0.01: 8 (0.00%)
+  - FDR < 0.05: 48 (0.01%)
+  - FDR < 0.10: 131 (0.03%)
 Final results: 389,060 sender-receiver-LR combinations
 ```
 
@@ -129,32 +129,36 @@ score, so the head of the table is the strongest evidence (the default,
 `sort_by="interaction_score"`, ranks by score):
 
 ```python
-res.head(8)[["sender", "receiver", "interaction_name", "interaction_score",
+res.head(10)[["sender", "receiver", "interaction_name", "interaction_score",
              "p_value", "p_value_fdr", "ligand_rank", "receptor_rank"]]
 ```
 
 ```text
     sender            receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
-       MRC               T_CD4      CCL21::CCR7           0.138095 0.000025     0.004162     0.005000       0.004975
-       MRC               T_CD4      CCL19::CCR7           0.099066 0.000025     0.004162     0.004975       0.004975
-   B_naive            FDC_LZDZ       FCER2::CR2           0.072682 0.000025     0.004950     0.004975       0.009950
-  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.054535 0.000025     0.011050     0.070000       0.004975
-  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.027440 0.000025     0.011050     0.095000       0.004975
-macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.023164 0.000025     0.009825     0.009950       0.004975
-  FDC_LZDZ              plasma      WNT5A::FZD6           0.012429 0.000025     0.014575     0.004975       0.004975
-  B_memory                 mDC   SEMA7A::PLXNC1           0.137343 0.000025     0.005025     0.004975       0.004975
+       MRC               T_CD4      CCL21::CCR7           0.162108 0.000025     0.008200     0.005000       0.004975
+   B_naive            FDC_LZDZ       FCER2::CR2           0.093707 0.000025     0.004950     0.004975       0.009950
+  FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4           0.070705 0.000025     0.011075     0.070000       0.004975
+  FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4           0.035266 0.000025     0.011075     0.095000       0.004975
+  B_memory                 mDC   SEMA7A::PLXNC1           0.113100 0.000025     0.005025     0.004975       0.004975
+  B_memory               T_CD8    COL4A3::ITGA1           0.041447 0.000025     0.004075     0.005000       0.015000
+       MRC            FDC_LZDZ          C3::CR2           0.037508 0.000025     0.012075     0.004975       0.004975
+       MRC                 MRC     EFNA5::EPHA3           0.005977 0.000025     0.013150     0.009950       0.004975
+       MRC               T_CD4      CCL19::CCR7           0.112390 0.000050     0.008200     0.004975       0.004975
+macrophage T_follicular_helper  PDCD1LG2::PDCD1           0.013502 0.000050     0.018450     0.014925       0.004975
 ```
 
 CCL21 and CCL19 from marginal reticular cells (MRC) to CCR7-expressing
 CD4 T cells is the chemokine axis that positions T cells in the T zone;
 FCER2 (CD23) from naive B cells to CR2 (CD21) on follicular dendritic
 cells, and PD-L2 (`PDCD1LG2`) from macrophages to PD-1 on follicular
-helper T cells, are germinal-centre biology. Each beats all 40,000 of its
-expression-matched pseudo-pairs (the p-value floor, 1/40,001).
+helper T cells, are germinal-centre biology. The CCL21 and FCER2 rows
+beat all 40,000 of their expression-matched pseudo-pairs (the p-value
+floor, 1/40,001); the CCL19 and PD-L2 rows, the last two, are at
+2/40,001.
 
 A **call** is a row with `p_value_fdr < 0.05`: its score exceeds that of
 expression-matched gene pairs in the same sender-receiver context, at an
-FDR of 5% within that context. 54 interactions pass, and 129 pass the
+FDR of 5% within that context. 48 interactions pass, and 131 pass the
 second tier, `p_value_fdr < 0.10`. Pairs of the two cell types' marker
 genes are part of the null, so a call certifies specificity *beyond*
 cell-type identity; the pairing itself comes from the database.
@@ -174,12 +178,12 @@ res.nlargest(5, "interaction_score")[
 ```
 
 ```text
-      sender receiver interaction_name  interaction_score  p_value_fdr  ligand_rank  receptor_rank
-     B_naive  B_naive       FCER2::CR2             0.5624       0.0564       0.0050         0.1891
-T_double_neg       NK    CLEC2D::KLRB1             0.4286       0.1004       0.0448         0.0050
-         pDC  B_naive        APP::CD74             0.3656       0.4686       0.0100         0.5532
-      plasma   plasma     PECAM1::CD38             0.3324       0.6807       0.1244         0.0199
-    B_memory B_memory     COL4A3::CD44             0.3202       0.0918       0.0100         0.1443
+           sender          receiver interaction_name  interaction_score  p_value_fdr  ligand_rank  receptor_rank
+          B_naive           B_naive       FCER2::CR2             0.7682       0.0564       0.0050         0.1891
+         B_memory          B_memory     COL4A3::CD44             0.5161       0.0909       0.0100         0.1443
+              pDC           B_naive        APP::CD74             0.3707       0.4296       0.0100         0.5106
+B_germinal_center B_germinal_center   SEMA4A::PLXNB2             0.3455       1.0000       0.0249         0.2537
+         B_memory          B_memory     COL4A4::CD44             0.3311       0.1125       0.0149         0.1343
 ```
 
 Score and significance are related but not the same thing. The
@@ -237,9 +241,9 @@ Colour is the score, on one scale for both panels (`score_max=`; by
 default each plot scales to its own largest score), and size the
 p-value. Memory B cells to CD8 T cells is the pair with the most calls -
 collagen IV (`COL4A3`, `COL4A4`) and SEMA7A through the integrin α1
-(`ITGA1`) and CD44. The second tier adds 6 dots to the 9 calls,
-including a whole column: naive B cells to CD8 T cells, which has no
-call at FDR < 0.05.
+(`ITGA1`) and CD44. The second tier adds 8 dots to the 7 calls,
+including two whole columns: naive B cells to CD8 T cells and memory B
+cells to themselves, neither of which has a call at FDR < 0.05.
 
 ### Expressing cells by cell type, on the tissue
 
@@ -263,8 +267,8 @@ for threshold in (0.05, 0.10):
 ![heatmap](images/tut01_heatmap.png)
 
 With the default filters on, the heatmap counts the calls per
-sender-receiver pair: 27 rows with a score above 0.01, in 17 pairs, at
-FDR < 0.05; 44 in 21 pairs at FDR < 0.10. `n_top` applies only when both
+sender-receiver pair: 20 rows with a score above 0.01, in 13 pairs, at
+FDR < 0.05; 40 in 19 pairs at FDR < 0.10. `n_top` applies only when both
 filters are off ([§6](#6-filtering-the-summary-views)).
 
 ### Faceted dot plot
@@ -300,14 +304,15 @@ la.pl.plotLRDotPlot(adata_dot,
 
 `plotCCCNetwork` draws one cell type's neighbourhood, in the direction
 you ask for. Filtering on the FDR keeps the picture to interactions that
-survived testing. Memory B cells show what the second tier adds:
+survived testing. Follicular dendritic cells (`FDC_LZDZ`) have calls in
+both directions and show what the second tier adds:
 
 ```python
 for threshold in (0.05, 0.10):
     la.pl.plotCCCNetwork(
-        res, "B_memory", data=adata, groupby="cell_type",
+        res, "FDC_LZDZ", data=adata, groupby="cell_type",
         interaction_direction="sending",
-        edge_width_scale=11,
+        edge_width_scale=50,
         filter_significant=True, p_value_col="p_value_fdr", threshold=threshold,
         filter_by_interaction_score=True, threshold_interaction_score=0.001,
         figsize=(9, 8))
@@ -318,9 +323,9 @@ for threshold in (0.05, 0.10):
 ```python
 for threshold in (0.05, 0.10):
     la.pl.plotCCCNetwork(
-        res, "B_memory", data=adata, groupby="cell_type",
+        res, "FDC_LZDZ", data=adata, groupby="cell_type",
         interaction_direction="receiving",          # the other direction
-        edge_width_scale=11,
+        edge_width_scale=50,
         filter_significant=True, p_value_col="p_value_fdr", threshold=threshold,
         filter_by_interaction_score=True, threshold_interaction_score=0.001,
         figsize=(9, 8))
@@ -328,24 +333,27 @@ for threshold in (0.05, 0.10):
 
 ![network receiving](images/tut01_network_receiving.png)
 
-At FDR < 0.05, memory B cells send 11 calls along four edges (to CD8 T
-cells, dendritic cells, macrophages and MRC) and receive one (BAFF to
-TACI, from NK cells). The second tier adds memory B cells signalling to
-themselves (`SEMA7A::PLXNC1`, `COL4A3::CD44`) and, in the receiving
-direction, MRC: 21 rows along five edges sending, 7 along three
-receiving.
+At FDR < 0.05, follicular dendritic cells send 7 calls along four
+edges: to themselves (`NRG1::ITGB4`, `LAMA3::ITGB4` and two more), to
+dendritic cells (`FN1::ITGA4`), to double-negative T cells and to MRC.
+They receive 7 along three: CD23 from naive B cells (`FCER2::CR2`),
+complement C3 from MRC (`C3::CR2`) and their own loop. The second tier
+adds a second glutamate-receptor call to the loop (`SLC1A2::GRIA3`),
+`FN1::CD44` to dendritic cells and `BMP6::BMPR1A` from plasma cells: 9
+rows along four edges in each direction.
 
 **`edge_width_scale` almost always needs tuning.** Edge width is the
 summed interaction score times this factor, and the sum depends on how
 many interactions a cell-type pair has and how strong they are - so a
 value that suits one dataset will be too thick or too thin on the next.
-Here the heaviest edge, memory B to CD8 T cells, sums to about 0.56 at
-FDR < 0.05 (0.73 at FDR < 0.10), so the default of 30 draws it as a band
-of about 17 points:
+Here the heaviest edge is the follicular dendritic cells' own loop,
+which sums to about 0.12 at FDR < 0.05 (0.16 at FDR < 0.10), so the
+default of 30 draws it as a band of under 4 points and the edge from
+MRC at about 1 point:
 
 ```python
-la.pl.plotCCCNetwork(res, "B_memory", data=adata, groupby="cell_type",
-                     interaction_direction="sending")   # default width
+la.pl.plotCCCNetwork(res, "FDC_LZDZ", data=adata, groupby="cell_type",
+                     interaction_direction="receiving")   # default width
 ```
 
 ![network default width](images/tut01_network_wide.png)
@@ -353,13 +361,13 @@ la.pl.plotCCCNetwork(res, "B_memory", data=adata, groupby="cell_type",
 A quick way to choose: sum the scores of the rows you plot per edge
 (`res.groupby(["sender", "receiver"]).interaction_score.sum()` on the
 filtered rows) and take `edge_width_scale ~ 8 / max`, which puts the
-heaviest edge at roughly 8 points - 11 here, taken from the second tier
+heaviest edge at roughly 8 points - 50 here, taken from the second tier
 so that both panels share it.
 
 Which cell type to pick matters too. `B_germinal_center` has no calls
-at either tier on this dataset, so its network is empty. If a network
-looks sparse, check how many rows survive the filters before adjusting
-the drawing.
+at either tier on this dataset, so its network is an empty panel that
+says so. If a network looks sparse, check how many rows survive the
+filters before adjusting the drawing.
 
 ### Cumulative network across all cell types
 
@@ -373,9 +381,11 @@ for threshold in (0.05, 0.10):
 
 The loops are **self-interactions** - a cell type signalling to itself.
 At FDR < 0.05 there is one, follicular dendritic cells (`NRG1::ITGB4`,
-`LAMA3::ITGB4` and two glutamate-receptor calls). The second tier adds
+`LAMA3::ITGB4` and one glutamate-receptor call). The second tier adds
 memory B cells and naive B cells, the latter with the single strongest
-interaction overall (`FCER2::CR2`, FDR 0.056). Autocrine and
+interaction overall (`FCER2::CR2` among naive B cells, FDR 0.056; the
+same pair from naive B cells to follicular dendritic cells scores lower
+but is a call, FDR 0.005). Autocrine and
 within-cell-type signalling is common, so it is drawn like any other
 edge, with the same colour-by-sender and width-by-score. Pass
 `include_self_interactions=False` to either network function for a plot
@@ -459,7 +469,7 @@ signal that defines it; the **Dark Zone** by BMP7 receptor axes; the
 The summary plots take the same filter arguments, so the same result
 table can be shown loosely or strictly. With both filters off, `n_top`
 takes the top interactions by score - here the 2,000 strongest, down to
-a score of 0.0008, in 191 of the 196 sender-receiver pairs:
+a score of 0.0004, in 188 of the 196 sender-receiver pairs:
 
 ```python
 la.pl.plotCCCHeatmap(res, cmap="plasma", filter_significant=False,
@@ -468,7 +478,7 @@ la.pl.plotCCCHeatmap(res, cmap="plasma", filter_significant=False,
 
 ![heatmap top](images/tut01_heatmap_top.png)
 
-Filtered on FDR and score, the calls (27 rows in 17 pairs):
+Filtered on FDR and score, the calls (20 rows in 13 pairs):
 
 ```python
 la.pl.plotCCCHeatmap(
@@ -482,8 +492,8 @@ la.pl.plotCCCHeatmap(
 
 ![heatmap fdr05](images/tut01_heatmap_fdr05.png)
 
-Relaxing the threshold to the second tier, `threshold=0.10`, admits 44
-rows in 21 pairs:
+Relaxing the threshold to the second tier, `threshold=0.10`, admits 40
+rows in 19 pairs:
 
 ![heatmap fdr10](images/tut01_heatmap_fdr10.png)
 
@@ -515,13 +525,14 @@ for threshold in (0.05, 0.10):
 
 ![ccc dotplot](images/tut01_ccc_dotplot_nogrid.png)
 
-The first six are calls: T-zone homing (`CCL21::CCR7`), complement and
-CD23 on follicular dendritic cells (`C3::CR2`, `FCER2::CR2`), the PD-1
-checkpoint on follicular helper T cells, BAFF to TACI on memory B cells,
-and semaphorin 7A to plexin C1 on dendritic cells. The last two appear
+Five of the first six are calls: T-zone homing (`CCL21::CCR7`),
+complement and CD23 on follicular dendritic cells (`C3::CR2`,
+`FCER2::CR2`), the PD-1 checkpoint on follicular helper T cells, and
+semaphorin 7A to plexin C1 on dendritic cells; BAFF to TACI on memory
+B cells passes neither tier (FDR 0.13). The last two appear
 only at the second tier: `FCER2::CR2` among naive B cells, the
 strongest score in the dataset (FDR 0.056), and `COL4A3::CD44` among
-memory B cells (FDR 0.092); so does `SEMA7A::PLXNC1` among memory B
+memory B cells (FDR 0.091); so does `SEMA7A::PLXNC1` among memory B
 cells (FDR 0.078), a row-column combination the grid also covers. With
 the default filters, an interaction that is not a call at the chosen
 threshold simply has no dot.

@@ -94,6 +94,22 @@ def _draw_edge_arrow(ax, pos, u, v, *, color, linewidth, mutation_scale,
         color=color, linewidth=linewidth, fill=False, zorder=zorder))
 
 
+
+def _empty_network_figure(figsize, title, message, save, verbosity):
+    """Figure returned when no interaction passes the filters (v0.16.2).
+
+    Until v0.16.1 this was an empty pair of axes with ticks and a frame. It is
+    now blank, titled like a drawn network, with a line saying why, and is
+    saved like any other network figure when ``save`` is given.
+    """
+    fig, ax = plt.subplots(figsize=figsize)
+    ax.axis('off')
+    ax.set_title(title)
+    ax.text(0.5, 0.5, message, ha='center', va='center', fontsize=12,
+            color='0.35', wrap=True, transform=ax.transAxes)
+    _save_figure(fig, save, verbosity)
+    return fig, ax
+
 def plotCCCNetwork(
     laris_results: pd.DataFrame,
     cell_type_of_interest: str,
@@ -143,7 +159,7 @@ def plotCCCNetwork(
         - 'sending' : Show outgoing interactions from cell_type_of_interest
         - 'receiving' : Show incoming interactions to cell_type_of_interest
         
-    data : AnnData, str or cytome dataset, optional
+    data : AnnData, str or cytome dataset, default=None
         Expression object whose cell-type colours (``uns['<groupby>_colors']``)
         colour the nodes.
         
@@ -304,7 +320,13 @@ def plotCCCNetwork(
             "No interactions found matching criteria.",
             1, verbosity, 'error'
         )
-        fig, ax = plt.subplots(figsize=figsize)
+        fig, ax = _empty_network_figure(
+            figsize,
+            f"Interaction Network for {cell_type_of_interest} "
+            f"({interaction_direction.capitalize()} Interactions)",
+            f"No {interaction_direction} interactions of {cell_type_of_interest} "
+            f"pass the filters",
+            save, verbosity)
         plt.show()
         if return_fig:
             return fig, ax
@@ -475,9 +497,9 @@ def plotCCCNetworkCumulative(
     laris_results : pd.DataFrame
         DataFrame containing LARIS interaction results
         
-    data : AnnData, str or cytome dataset, optional
+    data : AnnData, str or cytome dataset
         Expression object whose cell-type colours (``uns['<groupby>_colors']``)
-        colour the nodes.
+        colour the nodes. Required.
         
     cutoff : float, default=0
         Minimum threshold for including an edge
@@ -651,7 +673,11 @@ def plotCCCNetworkCumulative(
             "No interactions found matching criteria.",
             1, verbosity, 'error'
         )
-        fig, ax = plt.subplots(figsize=figsize)
+        fig, ax = _empty_network_figure(
+            figsize,
+            "Interaction Network by " + ("Interaction Count" if edge_thickness_by_numbers
+                                         else "Cumulative Score"),
+            "No interactions pass the filters", save, verbosity)
         plt.show()
         if return_fig:
             return fig, ax

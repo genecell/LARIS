@@ -5,7 +5,9 @@ score matrices, at *matched cell states*, so a condition that merely has
 more of some cell type does not masquerade as a signalling change. The
 example is the public MERFISH atlas of the murine gut (2.1M cells,
 specific-pathogen-free vs germ-free mice), restricted here to the ileum.
-All outputs were produced by exactly this code with LARIS v0.16.1.
+All outputs were produced by exactly this code with LARIS v0.16.2; the
+matched-estimator outputs (section 3) are from the v0.16.1 run, as
+v0.16.2 does not change that estimator.
 
 > **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
 > available, prefer `la.tl.compareLARISCounts`
@@ -104,7 +106,7 @@ cmp_, profiles = la.tl.compareLARIS(
 ```
 
 ```text
-matched: tested 871, 51 at FDR<0.05 (44 up, 7 down) | aggregate: tested 163, 0 at FDR<0.05
+matched: tested 871, 51 at FDR<0.05 (44 up, 7 down) | aggregate: tested 162, 0 at FDR<0.05
 ```
 
 ```python
@@ -176,21 +178,21 @@ combined[combined.pvalue_fdr < .05].sort_values("pvalue_combined").head(10)
 
 ```text
 interaction_name  log_diff_agg  log_diff_mat  pvalue_combined  pvalue_fdr  concordant
-     Fgf1::Fgfr4        0.0146        0.1109           0.0001      0.0074        True
-     H2-Eb1::Cd4       -0.4563       -0.4227           0.0001      0.0074        True
-     Fgf1::Fgfr3       -0.0014        0.0763           0.0002      0.0108       False
-    Tgfb3::Acvr1        0.8060        0.0970           0.0003      0.0108        True
-    Tgfb2::Acvr1        0.0591        0.0676           0.0006      0.0161        True
-   Bmp8a::Acvr2b        0.0081        0.0658           0.0007      0.0161        True
-    Thy1::Adgre5       -0.0094       -0.1023           0.0007      0.0161        True
-     Thy1::Itgax       -0.0101       -0.0672           0.0008      0.0164        True
-   Tgfb2::Tgfbr2        0.3069        0.2909           0.0009      0.0164        True
-   Tgfb3::Tgfbr2        2.8765        0.4174           0.0012      0.0176        True
+     Fgf1::Fgfr4        0.0055        0.1109           0.0001      0.0074        True
+     H2-Eb1::Cd4       -0.1995       -0.4227           0.0001      0.0074        True
+     Fgf1::Fgfr3       -0.0016        0.0763           0.0002      0.0108       False
+    Tgfb3::Acvr1        0.5053        0.0970           0.0003      0.0108        True
+    Tgfb2::Acvr1        0.0628        0.0676           0.0006      0.0160        True
+   Bmp8a::Acvr2b        0.0125        0.0658           0.0007      0.0160        True
+    Thy1::Adgre5        0.0228       -0.1023           0.0007      0.0160       False
+     Thy1::Itgax        0.0256       -0.0672           0.0008      0.0163       False
+   Tgfb2::Tgfbr2        0.3006        0.2909           0.0009      0.0163        True
+   Tgfb3::Tgfbr2        2.0847        0.4174           0.0012      0.0175        True
 ```
 
-In total, 26 interactions pass combined FDR < 0.05 (24 of 26
+In total, 25 interactions pass combined FDR < 0.05 (22 of 25
 concordant). `concordant` flags whether the two effects agree in sign.
-The concordant hits (`H2-Eb1::Cd4` with nearly identical effects in both
+The concordant hits (`H2-Eb1::Cd4`, lower in germ-free mice in both
 estimators, the `Tgfb2`/`Tgfb3` axes, `Bmp8a::Acvr2b`, `Wnt2b::Fzd8`)
 are the strongest claims; a discordant row like `Fgf1::Fgfr3`
 (near-zero aggregate, positive matched) highlights where composition and

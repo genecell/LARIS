@@ -255,6 +255,31 @@ def _cytome_gene_names(ds, gene_name_column: str = 'auto') -> pd.Index:
     return pd.Index(np.asarray(symbols), dtype=object)
 
 
+
+def _name_genes_by_column(ds, adata, gene_name_column: str) -> None:
+    """Name a whole-file read's genes as every other LARIS cytome read does (v0.16.2).
+
+    ``cytome.to_anndata`` indexes var by the unique ``gene_id`` column. A cytome
+    written from an AnnData with 10x ``var['gene_ids']`` (or a symbol column such
+    as ``feature_name``) holds Ensembl ids there and the readable names in
+    ``symbol``. Until v0.16.1 ``readCytome(path)`` therefore returned Ensembl ids,
+    while ``readCytome(path, genes=...)``, ``prepareLRInteraction``,
+    ``prepareLRBackground`` and ``runLARIS`` on the same file used
+    :func:`_cytome_gene_names`. ``var['gene_id']`` keeps the ids. Names are not
+    made unique: a repeated symbol stays repeated, as in the AnnData the cytome
+    was written from. A modality whose features are not the genes table (no
+    ``gene_id`` column, or other ids) keeps the names cytome gives it.
+    """
+    if 'gene_id' not in adata.var.columns:
+        return
+    genes_df = ds.genes.to_pandas()
+    var_ids = adata.var['gene_id'].astype(str).to_numpy()
+    if 'gene_id' not in genes_df.columns or not np.array_equal(
+            genes_df['gene_id'].astype(str).to_numpy(), var_ids):
+        return
+    adata.var_names = _cytome_gene_names(ds, gene_name_column)
+    adata.var.index.name = None
+
 def _read_cytome_columns(ds, modality: str, layer: str, feat_indices,
                          batch_size: int = 4096) -> sp.csr_matrix:
     """Stored feature columns as a cells x features CSR matrix.
@@ -334,7 +359,8 @@ def readCytome(
         genes. Genes absent from the dataset are silently skipped here;
         `prepareLRInteraction` reports them through its `unmatched`
         handling. When None, the full matrix is materialized via
-        ``cytome.to_anndata``.
+        ``cytome.to_anndata``; its genes are named by `gene_name_column` as
+        for a subset, and ``var['gene_id']`` keeps the cytome's ids.
     modality : str, default='RNA'
         Cytome modality to read.
     layer : str, default='auto'
@@ -348,7 +374,11 @@ def readCytome(
         the LR database. 'auto' uses ``symbol`` where present and falls back
         to ``gene_id`` (``cytome.from_anndata`` stores AnnData var_names in
         ``gene_id`` and leaves ``symbol`` empty; GTF-annotated datasets
-        carry readable names in ``symbol``).
+        carry readable names in ``symbol``, and so does a cytome written
+        from an AnnData with 10x ``var['gene_ids']``, whose Ensembl ids
+        go to ``gene_id``). Whole-file and subset reads alike use it;
+        until v0.16.1 a whole-file read ignored it and kept ``gene_id``.
+        Pass ``'gene_id'`` for the ids.
     obs_name_column : str, default='barcode'
         Column of the cytome cells table to use as ``obs_names``.
 
@@ -371,6 +401,7 @@ def readCytome(
             adata = ds.to_anndata(modality=modality, layer=layer)
             if not sp.issparse(adata.X):
                 adata.X = sp.csr_matrix(adata.X)
+            _name_genes_by_column(ds, adata, gene_name_column)
             return adata
 
         symbols = _cytome_gene_names(ds, gene_name_column)

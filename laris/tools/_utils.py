@@ -25,6 +25,7 @@ from sklearn.neighbors import kneighbors_graph
 from sklearn.preprocessing import normalize
 from sklearn.metrics.pairwise import cosine_similarity
 import cosg
+import math
 import warnings
 from typing import Optional, Sequence, Union, List, Tuple
 from tqdm.auto import tqdm
@@ -1217,6 +1218,100 @@ def _check_specificity_reference(specificity_reference: str, n_lr_genes: int) ->
         )
 
 
+def _check_detection_gate_args(expressed_pct, min_cells) -> None:
+    """Validate the per-cell-type detection gate's two parameters."""
+    if isinstance(expressed_pct, bool) or not isinstance(
+            expressed_pct, (int, float, np.integer, np.floating)) \
+            or not (0.0 <= float(expressed_pct) <= 1.0):
+        raise ValueError(
+            f"expressed_pct_celltype must be a number in [0, 1], got "
+            f"{expressed_pct!r}")
+    if isinstance(min_cells, bool) or not isinstance(
+            min_cells, (int, np.integer)) or int(min_cells) < 0:
+        raise ValueError(
+            f"min_cells_celltype must be an integer >= 0, got {min_cells!r}")
+
+
+def _detection_gate(X, labels, genes, groups, expressed_pct: float,
+                    min_cells: int) -> pd.DataFrame:
+    """Per-cell-type detection gate (genes x groups, bool).
+
+    True where a gene is non-zero in at least
+    ``max(ceil(expressed_pct * n_cells_in_group), min_cells)`` cells of the
+    group: COSG's low-expression rule (``cosg._floor.floor_thresholds``) with
+    the threshold taken as a whole number of cells. COSG compares the count
+    with the floating-point product itself, so where the product should be a
+    whole number k but rounds just above it (100 cells x 0.07 =
+    7.000000000000001) a gene in exactly k cells is dropped, and COSG's float32
+    GPU paths round differently from its float64 CPU paths. The whole-number
+    threshold implements the rule as written, the same on every backend. For
+    0.05, 0.1, 0.15, 0.2, 0.25, 0.3 and 0.5 it removes exactly what COSG's
+    float64 rule removes, for every group of up to 20,000 cells (checked);
+    0.07 differs at 153 group sizes in that range (100, 200, ...).
+
+    LARIS applies this gate *after* the specificity unit is fitted on the
+    unfiltered COSG scores (v0.16.2). Up to v0.16.1 COSG applied the same rule
+    inside ``cosg.cosg``, before ``iqrLogNormalize`` fitted each cell type's
+    q0.95 - q0.75 unit, so the threshold changed the unit of every gene that
+    passed it. Applied afterwards, the gate only removes (gene, cell type)
+    entries: changing the threshold never rescales an entry it keeps.
+
+    ``X`` is cells x genes (sparse or dense) with columns aligned to
+    ``genes``; ``labels`` gives each row's group; ``groups`` are the
+    specificity table's columns (matched as strings).
+    """
+    lab = np.asarray(labels).astype(str)
+    if sp.issparse(X):
+        B = sp.csr_matrix(X, copy=True)
+        B.data = (B.data != 0).astype(np.float64)
+        B.eliminate_zeros()
+    else:
+        B = (np.asarray(X) != 0).astype(np.float64)
+    out = np.zeros((len(genes), len(groups)), dtype=bool)
+    for j, g in enumerate(groups):
+        rows = lab == str(g)
+        n = int(rows.sum())
+        if n == 0:          # a group with no cells detects nothing
+            continue
+        # The relative tolerance absorbs the rounding of n * pct just above a whole number (100 x 0.07 =
+        # 7.000000000000001) without turning a tiny positive product into 0 (an absolute - 1e-9 did,
+        # with min_cells=0 and n * pct <= 1e-9; AGY's audit, 2026-12-11).
+        threshold = max(math.ceil(float(n) * float(expressed_pct) * (1.0 - 1e-12)),
+                        int(min_cells))
+        counts = np.asarray(B[rows].sum(axis=0), dtype=np.float64).ravel()
+        out[:, j] = counts >= threshold
+    return pd.DataFrame(out, index=pd.Index(genes), columns=groups)
+
+
+def _require_unique_gene_names(names, where: str) -> None:
+    """Raise on duplicated gene names (v0.16.2). COSG's tables keep one entry per
+    name (``cosg.indexByGene`` keeps the highest-scoring duplicate) while the
+    detection gate would count another, so a duplicated name has no single
+    specificity; ``prepareLRBackground`` already refuses them."""
+    names = pd.Index(names)
+    if not names.is_unique:
+        dup = list(names[names.duplicated()].unique()[:5])
+        fix = ("A cytome's gene names come from its genes table (the 'symbol' column "
+               "where present, else 'gene_id'); 'gene_id' is made unique when the cytome "
+               "is written, 'symbol' is not. Write the cytome from an AnnData with unique "
+               "names (e.g. after var_names_make_unique())."
+               if where.startswith("cytome") else
+               "Make them unique (e.g. var_names_make_unique()).")
+        raise ValueError(
+            f"Gene names must be unique for the cell type specificity ({where}); "
+            f"duplicated: {dup}. {fix}")
+
+
+def _apply_detection_gate(spec: pd.DataFrame, gate: pd.DataFrame) -> pd.DataFrame:
+    """``spec`` with every (gene, cell type) entry outside the gate set to 0.
+
+    Entries the gate keeps are returned bit for bit; NaN rows (genes absent
+    from the data) stay NaN.
+    """
+    g = gate.reindex(index=spec.index, columns=spec.columns, fill_value=False)
+    return spec.where(g.to_numpy() | spec.isna().to_numpy(), 0.0)
+
+
 def _anndata_x_layer(ds, modality: str = 'RNA') -> str:
     """The layer holding what was ``adata.X``, as a bare layer name.
 
@@ -1226,6 +1321,39 @@ def _anndata_x_layer(ds, modality: str = 'RNA') -> str:
     """
     from ..preprocessing._io import _resolve_x_layer
     return _resolve_x_layer(ds, modality=modality)
+
+
+def _cytome_detection_gate(source, genes, groups, groupby: str, modality: str,
+                           expressed_pct: float, min_cells: int) -> pd.DataFrame:
+    """:func:`_detection_gate` on a cytome: one streamed read of the ``genes``
+    columns of the layer COSG reads (the one that held ``adata.X``), with the
+    group labels from the cells table, in file order."""
+    from ..preprocessing._io import (_open_cytome, _cytome_gene_names,
+                                     _read_cytome_columns)
+
+    ds, opened_here = _open_cytome(source)
+    try:
+        names = _cytome_gene_names(ds)
+        _require_unique_gene_names(names, 'cytome gene table')
+        first = {name: i for i, name in enumerate(names)}
+        missing = [g for g in genes if g not in first]
+        if missing:
+            raise ValueError(
+                f"{len(missing)} scored gene(s) are not in the cytome gene "
+                f"table under LARIS's gene names (e.g. {missing[:3]}), so their "
+                f"detection cannot be counted.")
+        cols = np.asarray([first[g] for g in genes], dtype=np.int64)
+        layer = _anndata_x_layer(ds, modality=modality)
+        X = _read_cytome_columns(ds, modality, layer, cols)
+        cells = ds.cells.to_pandas()
+        if groupby not in cells.columns:
+            raise KeyError(f"groupby={groupby!r} is not a column of the cytome "
+                           f"cells table")
+        labels = cells[groupby].to_numpy()
+    finally:
+        if opened_here:
+            ds.close()
+    return _detection_gate(X, labels, genes, groups, expressed_pct, min_cells)
 
 
 def _cosg_scores_from_cytome(
@@ -1238,6 +1366,7 @@ def _cosg_scores_from_cytome(
     modality: str = 'RNA',
     specificity_reference: str = 'lr',
     extra_genes=None,
+    min_cells: int = 3,
 ):
     """COSG specificity for the LR genes, streamed from a cytome file.
 
@@ -1248,16 +1377,27 @@ def _cosg_scores_from_cytome(
     *is* gene-set dependent (``iqrLogNormalize``) is applied afterwards, to
     the same subset in the same order.
 
-    The layer is pinned to whatever held ``adata.X``: ``layer='auto'``
-    normalises counts on the fly, which silently diverges from the in-memory
-    path (measured: correlation 0.993 but errors up to 0.52 on normalised
-    scores). With the layer pinned the two agree to float32 precision
-    (~3e-8).
+    COSG runs without its low-expression filter: the unit is fitted on the
+    unfiltered scores and the per-cell-type detection gate
+    (``remove_lowly_expressed``, ``expressed_pct``, ``min_cells``) is applied
+    afterwards by :func:`_detection_gate`, with counts from one streamed read
+    of the scored genes (v0.16.2; see :func:`_detection_gate`).
+
+    The layer is pinned to whatever held ``adata.X``. With cosg 1.1.2 and
+    cytome 0.2.6, ``layer='auto'`` applied log1p a second time to a store
+    written from a log-normalised AnnData (tutorial tonsil: correlation 0.986,
+    errors up to 0.11 in specificity). cosg >= 1.2.1 resolves ``'auto'`` to
+    the stored matrix in that case and agrees with the in-memory path to
+    float32 precision; LARIS still passes the layer explicitly, so the result
+    never depends on how ``'auto'`` resolves.
     """
     from ..preprocessing._io import _open_cytome
 
+    _check_detection_gate_args(expressed_pct, min_cells)
     ds, opened_here = _open_cytome(source)
     try:
+        from ..preprocessing._io import _cytome_gene_names
+        _require_unique_gene_names(_cytome_gene_names(ds), 'cytome gene table')
         n_genes = len(ds.genes.to_pandas())
         layer = _anndata_x_layer(ds, modality=modality)
         cosg_out = cosg.run_cosg_cytome(
@@ -1266,7 +1406,7 @@ def _cosg_scores_from_cytome(
             n_genes_user=n_genes,
             mu=mu,
             expressed_pct=expressed_pct,
-            remove_lowly_expressed=remove_lowly_expressed,
+            remove_lowly_expressed=False,
             modality=modality,
             layer=layer,
             verbose=False,
@@ -1309,15 +1449,26 @@ def _cosg_scores_from_cytome(
         out_index = pd.Index(present).union(
             pd.Index(extra_genes).intersection(cosg_scores.index))
         if specificity_reference == 'all':
-            return cosg.iqrLogNormalize(cosg_scores).reindex(index=out_index)
-        iqr = _iqr_fit(cosg_scores, fit_rows=present)
-        full = pd.DataFrame(_iqr_apply(cosg_scores.values, iqr.values),
-                            index=cosg_scores.index,
-                            columns=cosg_scores.columns)
-        return full.reindex(index=out_index)
-    if specificity_reference == 'all':
-        return cosg.iqrLogNormalize(cosg_scores).reindex(index=present)
-    return cosg.iqrLogNormalize(cosg_scores.reindex(index=present))
+            spec = cosg.iqrLogNormalize(cosg_scores).reindex(index=out_index)
+        else:
+            iqr = _iqr_fit(cosg_scores, fit_rows=present)
+            full = pd.DataFrame(_iqr_apply(cosg_scores.values, iqr.values),
+                                index=cosg_scores.index,
+                                columns=cosg_scores.columns)
+            spec = full.reindex(index=out_index)
+    elif specificity_reference == 'all':
+        spec = cosg.iqrLogNormalize(cosg_scores).reindex(index=present)
+    else:
+        spec = cosg.iqrLogNormalize(cosg_scores.reindex(index=present))
+
+    # The detection gate comes after the unit (v0.16.2): it removes entries,
+    # it never rescales the ones it keeps.
+    if remove_lowly_expressed:
+        gate = _cytome_detection_gate(
+            source, list(spec.index), list(spec.columns), groupby, modality,
+            expressed_pct, min_cells)
+        spec = _apply_detection_gate(spec, gate)
+    return spec
 
 
 def _calculate_ligand_receptor_specificity(
@@ -1332,6 +1483,7 @@ def _calculate_ligand_receptor_specificity(
     specificity_reference: str = 'lr',
     cytome_source=None,
     extra_genes=None,
+    min_cells: int = 3,
 ) -> pd.DataFrame:
     """
     Calculate cell type specificity of individual ligands and receptors.
@@ -1352,11 +1504,18 @@ def _calculate_ligand_receptor_specificity(
     mu : float, default=100
         Regularization parameter for COSG algorithm.
     expressed_pct : float, default=0.1
-        Minimum fraction of cells in a group that must express a gene.
+        Detection gate: a gene's specificity in a cell type is set to 0 when
+        fewer than ``max(expressed_pct * n_cells, min_cells)`` of the type's
+        cells express it (COSG's rule).
     remove_lowly_expressed : bool, default=True
-        Whether to filter lowly expressed genes.
+        Whether to apply the detection gate. The gate is applied after the
+        unit is fitted on the unfiltered COSG scores (v0.16.2), so it only
+        removes entries and never rescales the entries it keeps.
     mask_threshold : float, default=1e-6
-        Threshold below which values are set to 0.
+        Not used.
+    min_cells : int, default=3
+        Minimum number of expressing cells of the detection gate (COSG's
+        ``expressed_min_num_cells_in_target_group``).
         
     Returns
     -------
@@ -1390,7 +1549,10 @@ def _calculate_ligand_receptor_specificity(
             remove_lowly_expressed=remove_lowly_expressed,
             specificity_reference=specificity_reference,
             extra_genes=extra_genes,
+            min_cells=min_cells,
         )
+    _check_detection_gate_args(expressed_pct, min_cells)
+    _require_unique_gene_names(adata.var_names, 'var_names')
 
     _check_specificity_reference(specificity_reference, len(lr_set))
 
@@ -1409,13 +1571,16 @@ def _calculate_ligand_receptor_specificity(
     lr_gene_adata = (adata[:, score_set].copy()
                      if specificity_reference == 'lr' else adata.copy())
 
-    # Perform COSG analysis
+    # COSG without its low-expression filter: the unit below is fitted on the
+    # unfiltered scores and the detection gate is applied afterwards (v0.16.2).
+    # Up to v0.16.1 COSG's filter zeroed the lowly expressed entries first, so
+    # the threshold changed every cell type's q0.95 - q0.75 unit.
     cosg.cosg(
         lr_gene_adata,
         key_added='cosg',
         mu=mu,
         expressed_pct=expressed_pct,
-        remove_lowly_expressed=remove_lowly_expressed,
+        remove_lowly_expressed=False,
         n_genes_user=lr_gene_adata.n_vars,
         groupby=groupby
     )
@@ -1441,6 +1606,24 @@ def _calculate_ligand_receptor_specificity(
             index=cosg_scores.index, columns=cosg_scores.columns)
     else:
         gene_by_group_cosg = cosg.iqrLogNormalize(cosg_scores)
+
+    # The detection gate comes after the unit (v0.16.2): it removes entries,
+    # it never rescales the ones it keeps. Counted on the matrix COSG scored.
+    if remove_lowly_expressed:
+        genes = list(gene_by_group_cosg.index)
+        first = {name: i for i, name in enumerate(adata.var_names)}   # unique: checked above
+        pos = np.asarray([first.get(g, -1) for g in genes], dtype=np.int64)
+        found = pos >= 0
+        X = adata.X[:, pos[found]] if found.any() else None
+        gate = pd.DataFrame(False, index=pd.Index(genes),
+                            columns=gene_by_group_cosg.columns)
+        if X is not None:
+            kept = [g for g, f in zip(genes, found) if f]
+            gate.loc[kept] = _detection_gate(
+                X, adata.obs[groupby].to_numpy(), kept,
+                list(gene_by_group_cosg.columns), expressed_pct, min_cells
+            ).to_numpy()
+        gene_by_group_cosg = _apply_detection_gate(gene_by_group_cosg, gate)
 
     # # Process COSG result and prepare to populate the DataFrame
     # names = pd.DataFrame(lr_gene_adata.uns['cosg']['names']).T
@@ -2097,6 +2280,7 @@ def _calculate_laris_score_by_celltype(
     mu_gsp: float = 0.25,
     min_null_support: Union[int, str] = 'auto',
     sort_by: str = 'interaction_score',
+    min_cells: int = 3,
 ) -> pd.DataFrame:
     """
     Calculate cell type-specific LARIS interaction scores with statistical testing.
@@ -2149,21 +2333,24 @@ def _calculate_laris_score_by_celltype(
         Higher values increase penalty for broadly expressed genes.
         
     expressed_pct : float, default=0.1
-        Minimum fraction of cells in a group that must express a gene for it
-        to be considered "expressed" in that group.
+        Detection gate: a gene's cell type specificity is set to 0 in a cell
+        type where fewer than ``max(expressed_pct * n_cells, min_cells)`` of
+        the type's cells express it.
         
     remove_lowly_expressed : bool, default=True
-        Whether to filter out lowly expressed genes before analysis.
+        Whether to apply the detection gate. It is applied after the
+        specificity unit is fitted (v0.16.2), so it never rescales the
+        entries it keeps.
         
     mask_threshold : float, default=1e-6
-        Numerical threshold below which values are masked as zero.
+        Not used.
         
     calculate_pvalues : bool, default=True
         Whether to perform permutation testing for statistical significance.
         If False, only interaction scores are computed (much faster).
         
     layer : str, optional
-        Layer in `adata.layers` to use for expression data. If None, uses `adata.X`.
+        Not used: cell type specificity is computed from ``adata.X``.
         
     n_nearest_neighbors : int, default=30
         Number of similar interactions to use as background for permutation testing.
@@ -2300,6 +2487,7 @@ def _calculate_laris_score_by_celltype(
         cytome_source=cytome_source,
         specificity_reference=specificity_reference,
         extra_genes=_extra_genes,
+        min_cells=min_cells,
     )
     
     print(f"  ✓ Computed specificity for {gene_by_group_cosg.shape[0]} genes "

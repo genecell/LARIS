@@ -13,6 +13,7 @@ from sklearn.neighbors import kneighbors_graph
 from sklearn.preprocessing import normalize
 
 from . import _utils
+from ._utils import _check_detection_gate_args
 from . import _background as _background
 from .._compat import _UNSET, resolve_data_arg
 from ..preprocessing._io import (
@@ -182,8 +183,8 @@ def runLARIS(
     n_repeats: Optional[int] = None,   # deprecated: delta is now analytic
     mu: float = 0.25,
     sigma: Union[float, str] = 'adaptive',
-    remove_lowly_expressed: bool = True,
-    expressed_pct: float = 0.1,
+    remove_lowly_expressed=_UNSET,
+    expressed_pct=_UNSET,
     n_cells_expressed_threshold: Union[int, float] = 100,
     n_top_lr: int = 4000,
     # Cell Type & Statistical Testing Parameters
@@ -195,7 +196,7 @@ def runLARIS(
     sigma_celltype: Union[float, str] = 'adaptive',
     expressed_pct_celltype: float = 0.1,
     remove_lowly_expressed_celltype: bool = True,
-    mask_threshold: float = 1e-6,
+    mask_threshold=_UNSET,
     calculate_pvalues: bool = True,
     layer_celltype: Optional[str] = None,
     n_neighbors_permutation: int = 30,
@@ -213,6 +214,7 @@ def runLARIS(
     background=None,
     min_null_support: Union[int, str] = 'auto',
     sort_by: str = 'interaction_score',
+    min_cells_celltype: int = 3,   # last, so no earlier positional argument moves (v0.16.2)
     lr_adata=_UNSET,
     adata=_UNSET
 ) -> Union[pd.DataFrame, Tuple[pd.DataFrame, pd.DataFrame]]:
@@ -258,7 +260,7 @@ def runLARIS(
         Required contents (when by_celltype=True):
         - `.obs[groupby]`: Cell type annotations
         - `.obsm[use_rep_spatial]`: Spatial coordinates
-        - `.X` or `.layers[layer_celltype]`: Gene expression
+        - `.X`: Gene expression (cell type specificity and its detection gate)
 
     use_rep : str, default='X_spatial'
         Key in `lr_adata.obsm` for coordinates to use in spatial specificity analysis.
@@ -312,11 +314,17 @@ def runLARIS(
         reproduce pre-0.10 results, which assumed roughly-micrometre
         coordinates.)
 
-    remove_lowly_expressed : bool, default=True
-        Whether to filter out LR pairs with low expression before ranking.
+    remove_lowly_expressed : bool, optional
+        Deprecated; has no effect, and never had in any release: runLARIS
+        ranks every LR pair it is given. Passing it, with any value, raises a
+        FutureWarning; it will be removed in a future version. The expression
+        filter that acts is the per-cell-type detection gate,
+        ``remove_lowly_expressed_celltype`` / ``expressed_pct_celltype`` /
+        ``min_cells_celltype``.
 
-    expressed_pct : float, default=0.1
-        Minimum fraction of cells expressing an LR pair (if remove_lowly_expressed=True).
+    expressed_pct : float, optional
+        Deprecated; has no effect, see ``remove_lowly_expressed``. To change
+        the per-cell-type detection threshold, use ``expressed_pct_celltype``.
 
     n_cells_expressed_threshold : int or float, default=100
         Minimum number of cells expressing an LR pair for it to be ranked.
@@ -463,16 +471,31 @@ def runLARIS(
         with the same semantics as ``sigma``. 'adaptive' reproduces the
         pre-0.10 behaviour of this step.
     expressed_pct_celltype : float, default=0.1
-        Minimum expression fraction for cell type analysis.
+        Detection gate of the cell type analysis: a gene's specificity in a
+        cell type is set to 0 when fewer than
+        ``max(ceil(expressed_pct_celltype * n), min_cells_celltype)`` of the
+        type's n cells express it, so every interaction that needs it there
+        scores 0. Must be in [0, 1].
     remove_lowly_expressed_celltype : bool, default=True
-        Whether to filter lowly expressed genes in cell type analysis.
-    mask_threshold : float, default=1e-6
-        Numerical threshold for masking near-zero values.
+        Whether to apply the detection gate. The gate acts after cell type
+        specificity is normalised (since v0.16.2), so it only removes
+        interactions: changing ``expressed_pct_celltype`` or
+        ``min_cells_celltype`` never rescales an interaction that passes both
+        settings (up to the run-wide ``rescale`` factor). Up to v0.16.1 the
+        gate was applied inside COSG before normalisation, so the threshold
+        also changed the scale of every gene that passed it. False scores
+        every gene in every cell type; results are then identical to v0.16.1.
+    mask_threshold : float, optional
+        Deprecated; has no effect, and never had in any release. Passing it
+        raises a FutureWarning; it will be removed in a future version.
     calculate_pvalues : bool, default=True
         Whether to perform permutation testing for statistical significance.
         Set to False for faster exploratory analysis.
-    layer_celltype : str, optional
-        Layer in `adata.layers` to use for expression data. If None, uses `adata.X`.
+    layer_celltype : None, optional
+        Must be None. Up to v0.16.1 a layer name was accepted but ignored:
+        cell type specificity always used the expression in ``.X``. A layer
+        name now raises a ValueError instead of being ignored silently; put
+        the expression you want in ``.X``.
     n_neighbors_permutation : int, default=30
         Number of similar interactions to use as background controls for
         permutation testing. These are selected based on similarity of
@@ -650,6 +673,12 @@ def runLARIS(
         p-value, ascending, ties by the score, so the head of the table is
         the strongest evidence; it needs ``calculate_pvalues=True``. The
         order changes no value.
+    min_cells_celltype : int, default=3
+        Minimum number of expressing cells of the detection gate, whatever
+        ``expressed_pct_celltype`` is (COSG's
+        ``expressed_min_num_cells_in_target_group``; up to v0.16.1 fixed at
+        3). 0 leaves only the percentage. Last in the signature (added in
+        v0.16.2), so no earlier positional argument moved.
     lr_adata, adata : deprecated
         Former names of ``lr_data`` and ``data``.
 
@@ -750,6 +779,29 @@ def runLARIS(
             f"cosg_backend must be 'auto', 'memory' or 'stream', got "
             f"{cosg_backend!r}"
         )
+
+    # remove_lowly_expressed, expressed_pct and mask_threshold are accepted
+    # for backward compatibility, but nothing reads them (none ever acted in a
+    # release). Say so whenever a caller passes one, whatever the value.
+    if remove_lowly_expressed is not _UNSET or expressed_pct is not _UNSET:
+        warnings.warn(
+            "remove_lowly_expressed and expressed_pct have no effect in "
+            "runLARIS and will be removed in a future version. The "
+            "expression filter that acts is the per-cell-type detection "
+            "gate: remove_lowly_expressed_celltype, expressed_pct_celltype "
+            "and min_cells_celltype.",
+            FutureWarning, stacklevel=2)
+    if mask_threshold is not _UNSET:
+        warnings.warn(
+            "mask_threshold has no effect in runLARIS and will be removed in "
+            "a future version.", FutureWarning, stacklevel=2)
+    if layer_celltype is not None:
+        raise ValueError(
+            f"layer_celltype={layer_celltype!r} is not supported. Up to "
+            f"v0.16.1 it was accepted but ignored: cell type specificity was "
+            f"always computed from the expression in .X. Put the expression "
+            f"you want in .X instead.")
+    _check_detection_gate_args(expressed_pct_celltype, min_cells_celltype)
 
     # The LR scores may arrive as an AnnData or as an LR cytome written by
     # prepareLRInteraction(return_type='cytome').
@@ -1072,9 +1124,8 @@ def runLARIS(
             sigma=sigma_celltype,
             expressed_pct=expressed_pct_celltype,
             remove_lowly_expressed=remove_lowly_expressed_celltype,
-            mask_threshold=mask_threshold,
+            min_cells=min_cells_celltype,
             calculate_pvalues=calculate_pvalues,
-            layer=layer_celltype,
             n_nearest_neighbors=n_neighbors_permutation,
             n_permutations=n_permutations,
             chunk_size=chunk_size,

@@ -131,7 +131,7 @@ def plotCCCSpatial(
         'cell_type' highlights the expressing cells by their cell type (the
         modes above); 'score' colours every cell by its interaction score,
         optionally over a tissue image.
-    data : AnnData, str or cytome dataset, optional
+    data : AnnData, str or cytome dataset, default=None
         The expression object, searched for a tissue image (scanpy-style
         ``uns['spatial']`` or a cytome's stored images) before ``lr_data``.
     library_id : str, optional

@@ -6,7 +6,8 @@ expression AnnData is expected, and for large data the whole pipeline can
 stay on disk: scores are computed in blocks and written to an **LR
 cytome** rather than materialised in memory. Install with
 `pip install laris[cytome]`. All outputs below were produced by exactly
-this code (tonsil data, LARIS v0.16.1).
+this code (tonsil data, LARIS v0.16.2; the costs in section 6 were
+measured with v0.16.1, and v0.16.2 does not change them).
 
 ## 1. Convert once
 
@@ -93,7 +94,7 @@ laris_lr, res = la.tl.runLARIS(
 ```
 
 ```text
-389,060 sender-receiver-LR rows; 54 at FDR<0.05, 129 at FDR<0.10
+389,060 sender-receiver-LR rows; 48 at FDR<0.05, 131 at FDR<0.10
 ```
 
 `cosg_backend='memory'` forces the in-memory path; `'auto'` streams only
@@ -149,8 +150,8 @@ interaction_score, p_value, p_value_fdr, null_support: bitwise equal (389,060 ro
 With the default `cosg_backend='auto'`, a cytome source streams the
 specificity from disk (`cosg.run_cosg_cytome`), which accumulates in
 float32. The scores then agree to float32 precision (here at most
-1.6e-7, relative 2.1e-6), so an exact tail count can move by one step:
-6 of 389,060 p-values differ by one step (2.5e-5). The FDR column and the calls,
+2.4e-7, relative 1.7e-6), so an exact tail count can move by one step:
+3 of 389,060 p-values differ by one step (2.5e-5). The FDR column and the calls,
 at FDR < 0.05 and < 0.10, are identical.
 
 ## 6. What it costs, measured
@@ -201,6 +202,12 @@ and the file is also 4x smaller on disk.
 
 - `laris.pp.readCytome(path, genes=[...])` streams an arbitrary gene
   subset into an AnnData — useful outside the LR workflow too.
+- `laris.pp.readCytome(path)` without `genes` reads the whole file, with
+  genes named as on every LARIS path on a cytome (`gene_name_column='auto'`:
+  the `symbol` column, gaps filled from `gene_id`). For this tonsil file
+  those are the original symbols, and the 10x Ensembl ids are in
+  `var['gene_id']`. Until v0.16.1 a whole-file read returned the Ensembl
+  ids, so `prepareLRInteraction` found no pair in it.
 - Works across cytome generations: files written before and after the
   cytome 0.3.0 layer-naming change (`{modality}_counts` reserved for raw
   integer counts) both resolve automatically; pass `layer=` to override.

@@ -121,7 +121,6 @@ class TestIssue7ReadOnlyArray:
             n_repeats=2,
             mu=0.2,
             sigma=100,
-            remove_lowly_expressed=False,
             n_cells_expressed_threshold=5,
             n_top_lr=lr_adata.shape[1],
         )
@@ -141,7 +140,6 @@ class TestIssue7ReadOnlyArray:
             n_repeats=2,
             mu=0.2,
             sigma=100,
-            remove_lowly_expressed=False,
             n_cells_expressed_threshold=5,
             n_top_lr=lr_adata.shape[1],
             calculate_pvalues=False,
@@ -200,7 +198,6 @@ class TestPipelineSanity:
             n_repeats=2,
             mu=0.2,
             sigma=100,
-            remove_lowly_expressed=False,
             n_cells_expressed_threshold=5,
             n_top_lr=lr_adata.shape[1],
             calculate_pvalues=True,

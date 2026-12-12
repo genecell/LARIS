@@ -5,7 +5,7 @@ estimator**: per-sample `runLARIS` tables in, statistics out (no merged
 object and no raw data needed at comparison time). The example is the
 public Kuppe et al. myocardial-infarction Visium cohort (human hearts;
 ischemic-zone and control slides). All outputs were produced by exactly
-this code with LARIS v0.16.1.
+this code with LARIS v0.16.2.
 
 > **Note (LARIS v0.16+):** When raw integer UMI or transcript counts are
 > available, prefer count-based testing via `la.tl.compareLARISCounts`
@@ -66,7 +66,7 @@ lr_cmp, triple_cmp = la.tl.compareLARIS(
 ```
 
 ```text
-tested 880 LR pairs; 73 at FDR<0.05
+tested 882 LR pairs; 78 at FDR<0.05
 ```
 
 ```python
@@ -77,20 +77,21 @@ lr_cmp[lr_cmp.pvalue.notna()].nsmallest(6, "pvalue")[
 
 ```text
 interaction_name  log_diff  pvalue  pvalue_fdr  n_detected_ref  n_detected_alt
-     ANXA1::FPR1    2.4052     0.0      0.0005               4               4
-    TGFB1::ACVR1    1.2861     0.0      0.0005               4               4
-     SPP1::ITGA5    2.0118     0.0      0.0005               4               4
-    THBS2::ITGA3    1.4416     0.0      0.0010               4               4
-      SPP1::CD44    2.0320     0.0      0.0010               4               4
-       TNC::SDC4    1.6921     0.0      0.0010               4               4
+    TGFB1::ACVR1    1.3046     0.0      0.0016               4               4
+       TNC::SDC4    1.7725     0.0      0.0016               4               4
+     THBS2::SDC4    1.6471     0.0      0.0016               4               4
+    THBS2::ITGA3    1.4364     0.0      0.0016               4               4
+      TNC::ITGA9    1.5024     0.0      0.0016               4               4
+      TNC::ITGAV    2.1997     0.0      0.0019               4               4
 ```
 
 The leading axes are canonical post-infarct remodeling programmes,
-upregulated in the ischemic zone in every patient: annexin A1-FPR1
-(`ANXA1::FPR1`, myeloid infiltration and inflammatory resolution),
-`TGFB1::ACVR1` (fibrotic remodeling), osteopontin (`SPP1::ITGA5`,
-`SPP1::CD44`, macrophage-to-fibroblast activation), and matricellular
-injury signals (`THBS2::ITGA3`, `TNC::SDC4`).
+upregulated in the ischemic zone in every patient: `TGFB1::ACVR1`
+(fibrotic remodeling) and matricellular injury signals (`TNC::SDC4`,
+`THBS2::SDC4`, `THBS2::ITGA3`, `TNC::ITGA9`, `TNC::ITGAV`). Osteopontin
+(`SPP1::ITGA5`, `SPP1::CD44`, macrophage-to-fibroblast activation) and
+annexin A1-FPR1 (`ANXA1::FPR1`, myeloid infiltration and inflammatory
+resolution) are also hits, further down the list (FDR < 0.003).
 
 The `n_detected_*` columns report in how many subjects each interaction
 was detected at all. By default (`routing='all_subjects'`), only rows
@@ -130,12 +131,12 @@ piaso.pl.plot_embeddings_split(lr_all, color="SPP1::CD44",
 
 ![spatial split](images/tut02_spatial_split.png)
 
-`SPP1::CD44`, one of the leading osteopontin remodeling hits
-(`FDR = 0.0010`), is near-absent in the control slides and forms sharp
-high-activity remodeling foci in the ischemic myocardium.
+`SPP1::CD44`, an osteopontin remodeling hit (`FDR = 0.0029`), is
+near-absent in the control slides and forms sharp high-activity
+remodeling foci in the ischemic myocardium.
 
 `triple_cmp` holds the same statistics per (sender, receiver, LR) triple
-(36,846 tested triples, 98 at FDR < 0.05) for directional cell-type
+(35,889 tested triples, 125 at FDR < 0.05) for directional cell-type
 claims; `plotCompareLARIS(triple_cmp, sender=..., receiver=...)` draws
 one cell-type pair of it.
 

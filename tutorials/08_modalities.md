@@ -2,7 +2,8 @@
 
 One pipeline, three spatial technologies at very different resolutions
 and scales. Every number and figure below was produced by the code
-shown, with LARIS v0.16.1.
+shown, with LARIS v0.16.2 (the costs in section 4 were measured with
+v0.16.1).
 
 | | Slide-tags tonsil | Visium HD 16 µm | Stereo-seq |
 |---|---|---|---|
@@ -11,9 +12,9 @@ shown, with LARIS v0.16.1.
 | spots | 5,695 | 68,616 | 121,767 |
 | genes | 25,583 | 19,059 | 28,204 |
 | groups | 14 cell types | 16 clusters | 25 annotations |
-| interactions, FDR < 0.05 | 54 | 83 | 565 |
-| interactions, FDR < 0.10 | 129 | 173 | 1,697 |
-| distinct LR pairs called (FDR < 0.05) | 49 | 46 | 218 |
+| interactions, FDR < 0.05 | 48 | 88 | 555 |
+| interactions, FDR < 0.10 | 131 | 223 | 1,724 |
+| distinct LR pairs called (FDR < 0.05) | 43 | 45 | 216 |
 
 ![summary](images/tut08_summary.png)
 
@@ -50,9 +51,9 @@ res[res.p_value_fdr < 0.05].nlargest(3, "interaction_score")
 
 ```text
 sender receiver interaction_name  interaction_score  p_value_fdr
-     8        8    Slc17a6::Grm1            0.52277      0.01250
-    13        8     Slc1a2::Grm1            0.33686      0.04008
-    13        8  Slc6a11::Gabbr2            0.27927      0.01850
+     8        8    Slc17a6::Grm1            0.51109      0.01250
+     5        8     Slc1a2::Grm1            0.45570      0.03212
+    12        8     Slc1a2::Grm1            0.28395      0.04229
 ```
 
 ![visium hd](images/tut08_hd_spatial.png)
@@ -61,14 +62,15 @@ The top calls are glutamate and GABA axes converging on cluster 8, the
 central domain of this section (the thalamus, by position and by
 `Slc17a6`): `Slc17a6` (VGLUT2, the glutamate transporter of excitatory
 neurons) to the metabotropic glutamate receptor `Grm1` within cluster 8,
-`Slc1a2` (GLT-1, the astrocyte glutamate transporter) from cluster 13 to
-the same receptor, and `Slc6a11` (GAT3, the astrocyte GABA transporter)
-from cluster 13 to the GABA-B receptor `Gabbr2`. In this database, as in
+`Slc1a2` (GLT-1, the astrocyte glutamate transporter) from clusters 5, 12
+and 13 to the same receptor, and `Slc6a11` (GAT3, the astrocyte GABA
+transporter) from cluster 13 to the GABA-B receptor `Gabbr2` (the fifth
+call by score). In this database, as in
 CellChat's, a neurotransmitter is represented by the genes that make or
 carry it. LARIS recovers neuron-astrocyte neurotransmitter axes in a
 brain section without being told anything about brain biology, and it
-separates the two directions: within cluster 8, and from cluster 13 to
-cluster 8.
+separates the two directions: within cluster 8, and from clusters 5, 12
+and 13 to cluster 8.
 
 `n_pool=2000` is worth a word: the candidate pool sets the size of the
 background's internal tables, which are quadratic in it. At 68,616 bins
@@ -100,9 +102,9 @@ res[res.p_value_fdr < 0.05].nlargest(3, "interaction_score")
 
 ```text
               sender receiver interaction_name  interaction_score  p_value_fdr
-                Bone     Bone     Col2a1::Cd44            1.68002      0.04536
-Cartilage primordium     Bone     Col2a1::Cd44            0.57759      0.01047
-           Inner ear     Bone     Col9a2::Cd44            0.55671      0.03012
+Cartilage primordium     Bone     Col2a1::Cd44            1.14734      0.01074
+           Inner ear     Bone     Col9a2::Cd44            1.08510      0.03025
+           Cartilage     Bone     Col2a1::Cd44            1.03410      0.01047
 ```
 
 ![stereo-seq](images/tut08_mosta_spatial.png)
@@ -145,11 +147,11 @@ with a smaller null (`null_size`) and so a coarser p-value floor.
 
 **Expect far fewer calls if you are coming from an earlier version.**
 
-| object | v0.13.0 | v0.16.1 |
+| object | v0.13.0 | v0.16.2 |
 |---|---|---|
-| Slide-tags tonsil | 968 | 54 |
-| Visium HD 16 µm | 683 | 83 |
-| Stereo-seq (mouse embryo) | 7,251 | 565 |
+| Slide-tags tonsil | 968 | 48 |
+| Visium HD 16 µm | 683 | 88 |
+| Stereo-seq (mouse embryo) | 7,251 | 555 |
 
 Interactions at FDR < 0.05, both with a matched-gene background. This is
 the FDR becoming valid, not a loss of signal. Up to v0.14.1

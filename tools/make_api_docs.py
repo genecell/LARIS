@@ -30,7 +30,9 @@ MODULES = [
     ("datasets", "Datasets", "The bundled ligand-receptor database."),
 ]
 # deprecated aliases: documented in the tables, left out of the signatures
-DEPRECATED = {"adata", "lr_adata", "results"}
+DEPRECATED = {"adata", "lr_adata", "results",
+              # runLARIS parameters that never acted (v0.16.2: FutureWarning when passed)
+              "remove_lowly_expressed", "expressed_pct", "mask_threshold"}
 # public objects that are not functions or classes
 SKIP = {("pl", "pos_cmap")}
 

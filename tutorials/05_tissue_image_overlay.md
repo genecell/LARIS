@@ -6,7 +6,8 @@ not: a **post-hoc H&E** that must be registered into the assay's
 coordinate frame first, and a **large gene panel**, which is where LR
 analysis gets interesting (1,154 database pairs are measurable here
 against roughly 300 on a standard Xenium panel). All outputs were
-produced by exactly this code with LARIS v0.16.1.
+produced by exactly this code with LARIS v0.16.2; the run times quoted
+were measured with v0.16.1, and v0.16.2 does not change them.
 
 **Data**: 10x Genomics,
 [Xenium Prime 5K FFPE Human Skin](https://www.10xgenomics.com/datasets),
@@ -81,7 +82,7 @@ laris_lr, res = la.tl.runLARIS(lr_data, adata,
 
 ```text
 lr_data: 109,709 cells x 1,154 LR pairs
-139,634 sender-receiver-LR rows; 50 at FDR<0.05 (35 distinct LR pairs)
+139,634 sender-receiver-LR rows; 47 at FDR<0.05 (30 distinct LR pairs)
 ```
 
 ```python
@@ -92,18 +93,18 @@ res[res.p_value_fdr < 0.05].nlargest(5, "interaction_score")[
 
 ```text
 sender receiver interaction_name  interaction_score  p_value  p_value_fdr
-    10        8     COL4A1::CD44            1.96262  0.00041      0.02589
-    10       10    COL4A1::ITGA1            1.75202  0.00004      0.00830
-     5        5     POSTN::ITGB5            1.32472  0.00016      0.01405
-    10       10    COL4A2::ITGA1            0.88160  0.00065      0.04037
-    10        9     COL4A1::CD44            0.52120  0.00123      0.04624
+    10        8     COL4A1::CD44            3.71050  0.00041      0.02589
+    10       10    COL4A1::ITGA1            1.67658  0.00004      0.00791
+    10        9     COL4A1::CD44            1.27601  0.00041      0.01541
+    10        9    COL4A1::ITGA3            1.15322  0.00004      0.00645
+    10        4     COL4A1::CD44            0.92991  0.00041      0.01239
 ```
 
 With `n_pool=2000`, `prepareLRBackground` builds a 2,559-gene table
 (`n_matched_genes = 152`, 27 edge-limited LR genes) in about two and a
 half minutes on 8 threads, and `runLARIS` finishes in about a minute and
 a half. Notice why the matched-gene null matters: a high-scoring pair
-like `PECAM1::CD38` (`interaction_score = 1.00`, rank 4 by raw score)
+like `PECAM1::CD38` (`interaction_score = 0.98`, rank 6 by raw score)
 gets `p_value = 1.0` once tested against expression-matched peers, while
 `COL4A1::CD44`, `COL4A1::ITGA1`, `POSTN::ITGB5`, and `COL4A2::ITGA1`
 clear FDR < 0.05 cleanly.
