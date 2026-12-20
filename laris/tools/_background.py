@@ -909,13 +909,18 @@ def _numpy_grams(P, P_det, W):
 
 
 def _assemble_background(sel, tables, n_cells, lr_df, n_matched_genes,
-                         params, say) -> "LRBackground":
+                         params, say, cell_names=None) -> "LRBackground":
     P, P_det, G_W, G_W2, G_dot, G_sq, R = tables
     db_pairs = frozenset(zip(np.asarray(lr_df['ligand']),
                              np.asarray(lr_df['receptor'])))
     # matched sets of edge genes are truncated symmetrically (v0.15.0);
     # runLARIS warns about backgrounds built with the earlier backfill
     params = dict(params, truncation='symmetric')
+    if cell_names is not None:
+        # the profiles are per cell and are combined with the LR scores by
+        # position: record which cells, in which order (v0.17.0)
+        from ._alignment import _sha
+        params['cells_sha256'] = _sha(np.asarray(cell_names, dtype=str))
     sizes = [len(s) for d in (sel.matched_ligand, sel.matched_receptor)
              for s in d.values()]
     n_short = sum(s < n_matched_genes for s in sizes)
@@ -991,6 +996,10 @@ def prepareLRBackground(
     adata=_UNSET,
 ) -> LRBackground:
     """Build the matched-gene background for factorized null p-values.
+
+    This is the background of the matched-gene test of v0.15 and v0.16
+    (``runLARIS(..., background=bg)`` or ``test='matched-gene'``). The
+    default test of v0.17.0, the weaker-partner test, does not use one.
 
     One background serves every ``runLARIS`` call on the same cells: the
     Gram tables depend only on the spatial graphs and the gene pool, not on
@@ -1131,6 +1140,7 @@ def prepareLRBackground(
             block_size=block_size, verbosity=verbosity, sigma=sigma)
 
     X = adata.layers[layer] if layer is not None else adata.X
+    _utils._check_no_duplicate_entries(X)   # stored twice = counted twice
     if not sp.issparse(X):
         X = sp.csr_matrix(X)
     X = X.tocsc()
@@ -1160,7 +1170,7 @@ def prepareLRBackground(
              use_rep_gsp=use_rep_gsp,
              n_nearest_neighbors_gsp=n_nearest_neighbors_gsp,
              sigma_gsp=sigma_gsp, section_key=section_key, layer=layer),
-        say)
+        say, cell_names=adata.obs_names)
 
 
 def _pair_gsp_from_tables(bg: LRBackground, ii: np.ndarray,
@@ -1392,6 +1402,7 @@ def compute_factorized_pvalues(
     min_null_support: int = 0,
     verbosity: int = 1,
     score_threshold: float = 0.0,
+    abundance_weight: float = 1.0,
 ) -> pd.DataFrame:
     """Exact p-values against the factorized matched-gene null.
 
@@ -1402,9 +1413,17 @@ def compute_factorized_pvalues(
 
         null[i,j] = spec[i|s] * spec[j|r]
                     * max(delta_ij, 0) ** spatial_weight
-                    * frac_s[i,j] * frac_r[i,j]
+                    * (frac_s[i,j] * frac_r[i,j]) ** abundance_weight
                     * scale_factor
                     * coloc_ij(s::r)
+
+    The two exponents are the ones the observed score was computed with.
+    runLARIS's default score since v0.17.0 has both at 0, so a pseudo-pair
+    is scored ``spec[i|s] * spec[j|r] * scale_factor * coloc_ij(s::r)``,
+    as the observed pair is; ``spatial_weight=3, abundance_weight=1`` is the
+    null of v0.15 to v0.16.2. A cell-type pair without a co-localization
+    field (the direct-contact rule) scores 0 for every pseudo-pair, so its
+    rows get p = 1.
 
     where delta_ij combines the Gram-table cosine with the analytic
     shuffled-graph expectation, frac_g is the detection fraction of the
@@ -1478,7 +1497,16 @@ def compute_factorized_pvalues(
     # contiguous row gather), E as D with the group's detected entries
     # cleared - exactly Q > 0, without a whole-data Q or mask in memory.
     P_det = bg.P_det
-    frac = _detection_fraction_tables(P, P_det, group_labels, groups_order)
+    if abundance_weight == 0:
+        # the abundance term is not part of the score (the default since
+        # v0.17.0): one table of ones, shared by every group
+        _ones = np.ones((U, U), dtype=np.float32)
+        frac = {g: _ones for g in groups_order}
+    else:
+        frac = _detection_fraction_tables(P, P_det, group_labels, groups_order)
+        if abundance_weight != 1:
+            frac = {g: np.power(f, np.float32(abundance_weight))
+                    for g, f in frac.items()}
 
     # --- co-localization: pass A accumulates the row-sum of cos^2 ---------
     ctXct_cell = ctc_internals['ctXct_cell']         # (n_ctc, n_cells) sparse
@@ -2120,7 +2148,7 @@ def permuteLRPairs(
     preserve_genes: bool = True,
     method: str = 'degree',
 ) -> pd.DataFrame:
-    """Build a decoy LR database: the calibration control for this test.
+    """Build a rewired LR database: a measurement of what the pairing adds.
 
     LARIS's p-value is a *competitive* test in the sense of Goeman &
     Bühlmann (2007): it asks whether a real ligand-receptor pair beats
@@ -2137,11 +2165,27 @@ def permuteLRPairs(
     calls than the real one, and that is not evidence of a defect. See
     tutorial 07.
 
-    This function builds the control that does apply: a database of the
-    same size in which the pairings are random. Every returned pair is a
-    decoy, so a correctly calibrated run over it should yield p-values
-    that are close to uniform and essentially no FDR-significant calls,
-    at any dataset size.
+    This function builds a database of the same size in which the
+    pairings are random. A run over it measures how much of a result
+    depends on the curated pairing.
+
+    **It is not a null for this test, and its calls are not false
+    positives.** A call says that a pair is specific to a sender-receiver
+    pair beyond expression-matched gene pairs. Two genes that mark
+    neighbouring cell types meet that definition whether or not they
+    bind each other, so a run over a rewired database is expected to
+    yield calls. Read their number beside the number of calls of the
+    real database. Do not read it as an error rate, and do not choose a
+    threshold or a setting by it. (Up to v0.16.2 this docstring said
+    that such a run should give essentially no calls. That was wrong.)
+
+    Data without signal are a different matter. The Benjamini-Hochberg
+    step is run within each sender-receiver pair, so on fully permuted
+    data about 5% of the tested sender-receiver pairs can carry a call
+    at FDR < 0.05, and not more on average. Random pairs of genes from
+    outside the database, in whole-transcriptome data, are drawn from
+    the same pool as the matched genes and should stay near that level
+    as well.
 
     Parameters
     ----------
@@ -2199,7 +2243,9 @@ def permuteLRPairs(
     ...                                   use_rep_spatial="X_spatial")
     >>> _, res_d = la.tl.runLARIS(lr_d, adata, groupby="cell_type",
     ...                           background=bg_d)
-    >>> (res_d.p_value_fdr < 0.05).sum()      # should be ~0
+    >>> n_rewired = (res_d.p_value_fdr < 0.05).sum()
+    >>> # A measurement to read beside the real database's number of
+    >>> # calls. It is not expected to be zero and is not an error rate.
     """
     rng = np.random.default_rng(random_seed)
     n_target = len(lr_df)

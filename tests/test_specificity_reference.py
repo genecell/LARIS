@@ -216,7 +216,8 @@ class TestStreamingAgrees:
         kwargs = dict(use_rep="X_spatial", use_rep_spatial="X_spatial",
                       groupby="cell_type", n_cells_expressed_threshold=1,
                       n_permutations=30, random_seed=0,
-                      specificity_reference=reference)
+                      specificity_reference=reference,
+                      test="matched-gene")   # the default test needs the matrix in memory
         np.random.seed(0)
         _, memory = la.tl.runLARIS(lr_adata.copy(), data=marker_adata,
                                    cosg_backend="memory", **kwargs)

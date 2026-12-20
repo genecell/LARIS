@@ -84,7 +84,12 @@ class TestNewDefaults:
         assert sig.parameters["sigma_celltype"].default == "adaptive"
         assert sig.parameters["n_nearest_neighbors"].default == 20
         assert sig.parameters["number_nearest_neighbors"].default == 20
-        assert sig.parameters["spatial_weight"].default == 3.0
+        # v0.17.0: the interaction score is specificity x co-localization, and
+        # the documented test is the default path
+        assert sig.parameters["spatial_weight"].default == 0.0
+        assert sig.parameters["abundance_weight"].default == 0.0
+        assert sig.parameters["min_contact_cells"].default == 3
+        assert sig.parameters["background"].default == "auto"
 
 
 class TestSpatialWeightClamp:

@@ -152,18 +152,34 @@ class TestPartnerRanks:
                                    atol=1e-12)
 
     def test_planted_receptor_carries_the_call(self, planted):
-        """In this toy the planted ligand sits in a gap of the abundance
+        """With the score of v0.16.2 (spatial term cubed, abundance term):
+        in this toy the planted ligand sits in a gap of the abundance
         range, so its matched set mixes sparse and dense genes, and dense
         ligand-side genes paired with the planted receptor score higher
         (detection fractions): the call leans on the receptor, which the
         ranks show."""
-        res = _run(planted)
+        res = _run(planted, spatial_weight=3.0, abundance_weight=1.0,
+                   min_contact_cells=0)
         k = planted[3].params["n_matched_genes"]
         hit = res[(res.interaction_name == "G000::G001")
                   & (res.sender == "A") & (res.receiver == "B")].iloc[0]
         assert hit.p_value <= 3.0 / (k * k + 1)
         assert hit.receptor_rank <= 2.0 / (k + 1)
         assert hit.ligand_rank > hit.receptor_rank
+
+    def test_planted_pair_leads_on_both_sides_without_the_abundance_term(
+            self, planted):
+        """The default score since v0.17.0 has no abundance term, so dense
+        genes no longer outscore the planted ligand for being detected
+        more often: the planted pair is at or next to the top of its
+        ligand's and of its receptor's partner pairs."""
+        res = _run(planted)
+        k = planted[3].params["n_matched_genes"]
+        hit = res[(res.interaction_name == "G000::G001")
+                  & (res.sender == "A") & (res.receiver == "B")].iloc[0]
+        assert hit.p_value <= 3.0 / (k * k + 1)
+        assert hit.receptor_rank <= 2.0 / (k + 1)
+        assert hit.ligand_rank <= 2.0 / (k + 1)
 
     def test_fused_and_numpy_paths_agree(self, planted, monkeypatch):
         monkeypatch.setenv("LARIS_NO_RUST", "1")

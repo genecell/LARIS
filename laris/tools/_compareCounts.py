@@ -4304,6 +4304,138 @@ def _compute_stratum_weights(E_sm: np.ndarray, mode: str) -> np.ndarray:
     return (w / tot) if tot > 0.0 else np.full(M, 1.0 / float(M), dtype=np.float64)
 
 
+_RATE_ACCOUNTING_KEYS = ('U', 'U_restricted', 'M', 'support', 'weights',
+                         'normalisation', 'retained_exposure')
+
+
+def _rate_accounting(N_c, E_c, E_adj_c, valid_m, w_tilde, total_factor,
+                     total_N, total_E_raw) -> Dict[str, np.ndarray]:
+    """Why the total rate U and the matched rate M of a row differ, per subject.
+
+    ``N_c``, ``E_c``, ``E_adj_c``: ``(rows, S, M)`` numerators, raw exposures
+    and matched-factor exposures of the strata. ``valid_m``, ``w_tilde``:
+    ``(rows, M)`` strata kept for the row and their common weights.
+    ``total_factor``, ``total_N``, ``total_E_raw``: ``(rows, S)`` product of
+    the total analysis' two factors, its numerator and its raw exposure.
+
+    With ``a_m = N_m / E_m^U`` (the kept strata at the total analysis'
+    factors), ``b_m = N_m / E_m^M``, ``v_m = E_m^U / sum E_m^U`` and the
+    common weights ``w_m``::
+
+        U - M = (U - U*)                         pairs the matching drops
+              + sum (v_m - w_m)(a_m + b_m) / 2   change of weights
+              + sum (v_m + w_m)(a_m - b_m) / 2   change of normalisation
+
+    where ``U* = sum N_m / sum E_m^U`` (the symmetric decomposition of a
+    difference of two weighted means; Kitagawa 1955). Descriptive accounting
+    on the rate scale; NaN where a row has no kept stratum or no exposure.
+    """
+    val = valid_m[:, None, :]
+    E_u = np.where(val, total_factor[:, :, None] * E_c, 0.0)
+    N_k = np.where(val, N_c, 0.0)
+    sum_Eu = E_u.sum(axis=2)
+    ok = ((valid_m.sum(axis=1) > 0)[:, None] & (sum_Eu > 0.0)
+          & (total_E_raw > 0.0) & (total_factor > 0.0))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        U = np.where(ok, total_N / (total_factor * total_E_raw), np.nan)
+        U_restricted = np.where(ok, N_k.sum(axis=2) / sum_Eu, np.nan)
+        v = np.where(val & (sum_Eu[:, :, None] > 0.0), E_u / sum_Eu[:, :, None], 0.0)
+        a = np.where(val & (E_u > 0.0), N_k / np.where(E_u > 0.0, E_u, 1.0), 0.0)
+        b = np.where(val & (E_adj_c > 0.0), N_k / np.where(E_adj_c > 0.0, E_adj_c, 1.0), 0.0)
+        w = np.broadcast_to(w_tilde[:, None, :], v.shape)
+        M = np.where(ok, (w * b).sum(axis=2), np.nan)
+        weights = np.where(ok, ((v - w) * (a + b) / 2.0).sum(axis=2), np.nan)
+        rates = np.where(ok, ((v + w) * (a - b) / 2.0).sum(axis=2), np.nan)
+        retained = np.where(ok, np.where(val, E_c, 0.0).sum(axis=2) / total_E_raw, np.nan)
+    return {'U': U, 'U_restricted': U_restricted, 'M': M,
+            'support': U - U_restricted, 'weights': weights,
+            'normalisation': rates, 'retained_exposure': retained}
+
+
+def rateAccounting(matched_table: pd.DataFrame) -> pd.DataFrame:
+    """
+    Tabulate why the total and the matched rate of each row differ, subject by subject.
+
+    ``compareLARISCounts`` estimates a total rate ``U`` (all neighbouring
+    cell pairs) and a matched rate ``M`` (pairs within shared neighbourhood
+    strata, at common weights). The two can differ for three reasons, and a
+    change of significance between them cannot tell which one mattered. This
+    function returns the exact accounting of the difference for every row and
+    subject. It is descriptive, on the rate scale: it does not decompose a
+    fitted log fold change, a dispersion or a P value.
+
+    Parameters
+    ----------
+    matched_table : pandas.DataFrame
+        A matched table (LR level or triple level) of
+        ``compareLARISCounts(..., estimand='both',
+        returnEffectiveCounts=True)``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One line per row of the table and subject, with the row's key
+        columns, 'subject' and:
+
+        - 'total_rate': ``U``, the subject's total rate.
+        - 'restricted_rate': ``U*``, the rate over the cell pairs the
+          matched analysis keeps, with the total analysis' normalisation.
+        - 'matched_rate': ``M``.
+        - 'support_term': ``U - U*``, the part due to the pairs that the
+          matching drops (other strata, pairs across strata).
+        - 'weights_term': the part due to replacing the subject's own
+          exposure shares by the common weights.
+        - 'normalisation_term': the part due to the matched analysis'
+          normalisation factors.
+        - 'retained_exposure': the share of the row's raw exposure in this
+          subject that the kept strata hold.
+
+        ``total_rate - matched_rate`` equals the sum of the three terms.
+        Values are empty where the row has no kept stratum in the matched
+        analysis or no exposure in the subject.
+
+    Raises
+    ------
+    ValueError
+        If the table carries no accounting (it needs ``estimand='both'``
+        and ``returnEffectiveCounts=True``).
+
+    See Also
+    --------
+    compareLARISCounts : the comparison whose two estimates are accounted for.
+
+    Examples
+    --------
+    >>> import laris as la
+    >>> res = la.tl.compareLARISCounts(
+    ...     adata, lr_df, conditionKey='condition', referenceCondition='ctrl',
+    ...     sampleKey='sample', subjectKey='subject', groupby='cell_type',
+    ...     estimand='both', returnEffectiveCounts=True)
+    >>> acct = la.tl.rateAccounting(res.matched[0])
+    >>> acct.groupby('interaction_name')[['support_term', 'weights_term',
+    ...                                   'normalisation_term']].mean().head()
+    """
+    ec = matched_table.attrs.get('effective_counts')
+    if ec is None or 'rate_accounting' not in ec:
+        raise ValueError(
+            "This table carries no rate accounting. Run compareLARISCounts "
+            "with estimand='both' and returnEffectiveCounts=True and pass "
+            "one of its matched tables.")
+    acct = ec['rate_accounting']
+    subjects = list(ec['subjects'])
+    n_rows, S = acct['U'].shape
+    frame = {col: np.repeat(np.asarray(vals, dtype=object), S)
+             for col, vals in ec['row_keys'].items()}
+    frame['subject'] = np.tile(np.asarray(subjects, dtype=object), n_rows)
+    for key, name in (('U', 'total_rate'), ('U_restricted', 'restricted_rate'),
+                      ('M', 'matched_rate'), ('support', 'support_term'),
+                      ('weights', 'weights_term'),
+                      ('normalisation', 'normalisation_term'),
+                      ('retained_exposure', 'retained_exposure')):
+        frame[name] = np.asarray(acct[key], dtype=np.float64).ravel()
+    return pd.DataFrame(frame)
+
+
 def _evaluate_matched_ql(
     N_raw_sm: np.ndarray,
     E_raw_sm: np.ndarray,
@@ -4349,8 +4481,18 @@ def _evaluate_matched_ql(
     cohort_fallback: bool = False,
     T1_raw_sm: Optional[np.ndarray] = None,
     T2_raw_sm: Optional[np.ndarray] = None,
+    total_factor: Optional[np.ndarray] = None,
+    total_N: Optional[np.ndarray] = None,
+    total_E_raw: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
     """Post-stratified count-based state-matched estimator M with moment-matched E_eff.
+
+    ``total_factor``, ``total_N`` and ``total_E_raw`` (each ``(n_rows, S)``:
+    the product of the total analysis' two normalisation factors, its
+    numerator and its raw exposure) are optional. When all three are given
+    and ``return_effective_counts`` is set, the accounting of ``U - M`` is
+    stored under ``effective_counts['rate_accounting']`` (see
+    :func:`_rate_accounting`); no estimate depends on them.
 
     Input arrays have shape ``(n_rows, S, M)`` (``f_A, f_B`` may be ``(n_rows, S)``
     or ``(n_rows, S, M)``). Processes rows in bounded chunks of ``chunk_rows``
@@ -4381,6 +4523,11 @@ def _evaluate_matched_ql(
     row_norm_fallback = np.full(n_rows, bool(cohort_fallback), dtype=bool)
     w_tilde_all = np.zeros((n_rows, M), dtype=np.float64) if return_effective_counts else None
     d_weighted_all = np.zeros((n_rows, S), dtype=np.float64) if return_effective_counts else None
+    acct = None
+    if (return_effective_counts and total_factor is not None
+            and total_N is not None and total_E_raw is not None):
+        acct = {key_: np.full((n_rows, S), np.nan, dtype=np.float64)
+                for key_ in _RATE_ACCOUNTING_KEYS}
 
     for r0 in range(0, n_rows, cstep):
         r1 = min(r0 + cstep, n_rows)
@@ -4466,6 +4613,15 @@ def _evaluate_matched_ql(
         rate_sm = np.where(valid_m[:, None, :], N_c / E_safe, 0.0)
         M_hat_c = np.sum(w_tilde[:, None, :] * rate_sm, axis=2)
         M_hat[r0:r1] = M_hat_c
+        if acct is not None:
+            # descriptive only: no estimate below reads it
+            part = _rate_accounting(
+                N_c, E_c, E_adj, valid_m, w_tilde,
+                np.asarray(total_factor[r0:r1], dtype=np.float64),
+                np.asarray(total_N[r0:r1], dtype=np.float64),
+                np.asarray(total_E_raw[r0:r1], dtype=np.float64))
+            for key_, arr_ in part.items():
+                acct[key_][r0:r1] = arr_
 
         sum_E_m = np.sum(E_adj, axis=1)
         sum_N_m = np.sum(N_c, axis=1)
@@ -4545,6 +4701,7 @@ def _evaluate_matched_ql(
             d_weighted=d_weighted_all,
             n_strata=n_strata_used,
             passed_filter=passed,
+            **({'rate_accounting': acct} if acct is not None else {}),
         )
     return out
 
@@ -6003,7 +6160,13 @@ def compareLARISCounts(
         ``passed_filter``. For ``estimand='matched'`` (``M``), keys are
         ``subjects``, ``strata``, ``row_keys``, ``N_eff``, ``E_eff``,
         ``M_hat``, ``mu_bar``, ``w_tilde``, ``d_weighted``, ``n_strata``, and
-        ``passed_filter``.
+        ``passed_filter``. With ``estimand='both'`` the matched tables also
+        carry ``rate_accounting``: per row and subject, the total rate, the
+        rate restricted to the cell pairs the matching keeps, the matched
+        rate and the three parts of their difference (pairs dropped, change
+        of weights, change of normalisation); :func:`rateAccounting`
+        tabulates it. Descriptive: no estimate, dispersion or P value reads
+        it.
 
     Returns
     -------
@@ -7746,6 +7909,12 @@ def compareLARISCounts(
                 cohort_fallback=cohort_fb_m,
                 T1_raw_sm=T1_lr_m,
                 T2_raw_sm=T2_lr_m,
+                # the accounting of U - M needs the total analysis' inputs
+                total_factor=(np.broadcast_to((f_subj * f_subj)[None, :], (n_pairs, S))
+                              if do_total and returnEffectiveCounts else None),
+                total_N=N_lr_all if do_total and returnEffectiveCounts else None,
+                total_E_raw=(np.broadcast_to(E_lr_raw[None, :], (n_pairs, S))
+                             if do_total and returnEffectiveCounts else None),
             )
             lr_m.attrs.update(attrs_m)
         else:
@@ -7833,6 +8002,12 @@ def compareLARISCounts(
                 cohort_fallback=cohort_fb_m,
                 T1_raw_sm=None if T1_tr_m is None else T1_tr_m.reshape(n_tr, S, M_keep),
                 T2_raw_sm=None if T2_tr_m is None else T2_tr_m.reshape(n_tr, S, M_keep),
+                total_factor=(f_type.T[a_grid, :] * f_type.T[b_grid, :]
+                              if do_total and returnEffectiveCounts else None),
+                total_N=(N_tr_all.reshape(n_tr, S)
+                         if do_total and returnEffectiveCounts else None),
+                total_E_raw=(E_tr_raw[a_grid, b_grid, :]
+                             if do_total and returnEffectiveCounts else None),
             )
             tr_m.attrs.update(attrs_m)
         else:

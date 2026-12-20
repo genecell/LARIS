@@ -1,11 +1,12 @@
 """Which null a ``runLARIS`` call uses, and the unmasked cell-level map.
 
-1. A plain ``runLARIS`` call (no ``background=``) still runs the legacy
-   sampled test, with unchanged results, but now says so: the tutorials and
-   the manuscript describe the matched-gene test, and the two call different
-   interactions. ``background='legacy'`` chooses the legacy test silently.
-2. ``background='auto'`` builds the matched-gene background inside
-   ``runLARIS`` and gives exactly the results of the two-step call.
+1. A plain ``runLARIS`` call runs the documented test (since v0.17.0 the
+   weaker-partner test). ``background=None`` still runs the legacy sampled
+   test, with unchanged results, and says so; ``background='legacy'``
+   chooses it silently.
+2. With ``test='matched-gene'``, ``background='auto'`` builds the
+   matched-gene background inside ``runLARIS`` and gives exactly the results
+   of the two-step call.
 3. ``prepareLRInteraction(mask_unexpressed=False)`` returns the plain
    product of the two diffused maps. The setting travels with the scores,
    and ``runLARIS`` refuses to compute P values from them: its nulls are
@@ -26,7 +27,7 @@ import laris as la
 from laris.tools import _background, _prepare, _utils
 from laris.tools._runLARIS import _check_background_graph
 
-LEGACY = "legacy sampled null"
+LEGACY = "legacy sampled test"
 PANEL = "comparison genes"
 UNMASKED = "mask_unexpressed=False"
 KEY = ["sender", "receiver", "interaction_name"]
@@ -98,19 +99,31 @@ def _same(a, b):
 # ---------------------------------------------------------------------------
 
 class TestPlainCallWarns:
-    def test_plain_call_warns_and_names_the_documented_test(self, data):
+    """Since v0.17.0 the plain call runs the documented test (the
+    weaker-partner test); background=None still runs the legacy test and
+    says so."""
+
+    def test_plain_call_runs_the_documented_test(self, data):
+        A, _, lr = data
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            _, res = _run(A, lr)
+        assert not [m for m in _messages(record) if LEGACY in m]
+        assert res.attrs["laris_null"] == "weaker-partner"
+
+    def test_background_none_warns_and_names_the_documented_test(self, data):
         A, _, lr = data
         with pytest.warns(UserWarning, match=LEGACY) as record:
-            _, res = _run(A, lr)
+            _, res = _run(A, lr, background=None)
         text = "\n".join(_messages(record))
-        assert "prepareLRBackground" in text
-        assert "background='auto'" in text and "background='legacy'" in text
+        assert "weaker-partner test" in text and "at their defaults" in text
+        assert "test='legacy'" in text and "background='legacy'" in text
         assert res.attrs["laris_null"] == "legacy"
 
     def test_the_warning_points_at_the_caller(self, data):
         A, _, lr = data
         with pytest.warns(UserWarning, match=LEGACY) as record:
-            _run(A, lr)
+            _run(A, lr, background=None)
         hit = [w for w in record if LEGACY in str(w.message)]
         assert len(hit) == 1                      # once per call
         assert hit[0].filename == __file__
@@ -119,7 +132,7 @@ class TestPlainCallWarns:
         A, _, lr = data
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _, plain = _run(A, lr)
+            _, plain = _run(A, lr, background=None)
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             _, legacy = _run(A, lr, background="legacy")
@@ -165,7 +178,7 @@ class TestAutoBackground:
         bg = _quiet(la.tl.prepareLRBackground, A, lr_df, verbosity=0)
         _, two_step = _quiet(_run, A, lr, background=bg)
         with pytest.warns(UserWarning, match=PANEL):       # 60-gene "panel"
-            _, auto = _run(A, lr, background="auto")
+            _, auto = _run(A, lr, background="auto", test="matched-gene")
         assert auto.attrs["laris_null"] == "matched-gene"
         assert "null_size" in auto.columns                 # the exact test ran
         _same(two_step, auto)
@@ -174,7 +187,7 @@ class TestAutoBackground:
         A, _, lr = data
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
-            _run(A, lr, background="auto")
+            _run(A, lr, background="auto", test="matched-gene")
         assert not [m for m in _messages(record) if LEGACY in m]
 
     def test_auto_says_how_to_reuse_the_background(self, data):
@@ -183,6 +196,7 @@ class TestAutoBackground:
         with contextlib.redirect_stdout(out), warnings.catch_warnings():
             warnings.simplefilter("ignore")
             la.tl.runLARIS(lr.copy(), A, groupby="ct", background="auto",
+                           test="matched-gene",
                            n_cells_expressed_threshold=5,
                            specificity_reference="all")
         text = out.getvalue()
@@ -201,7 +215,8 @@ class TestAutoBackground:
                     n_nearest_neighbors_gsp=12, sigma_gsp=6.0)
         call = dict(n_nearest_neighbors=12, sigma=6.0)
         _, two_step = _quiet(_run, A, lr, background=bg, **call)
-        _, auto = _quiet(_run, A, lr, background="auto", **call)
+        _, auto = _quiet(_run, A, lr, background="auto",
+                         test="matched-gene", **call)
         _same(two_step, auto)
 
     def test_auto_with_scores_that_carry_no_record(self, data):
@@ -212,7 +227,8 @@ class TestAutoBackground:
         del old.uns["laris_diffusion"]
         bg = _quiet(la.tl.prepareLRBackground, A, lr_df, verbosity=0)
         _, two_step = _quiet(_run, A, old, background=bg)
-        _, auto = _quiet(_run, A, old, background="auto")
+        _, auto = _quiet(_run, A, old, background="auto",
+                         test="matched-gene")
         _same(two_step, auto)
 
     def test_nothing_is_built_when_no_p_values_are_asked_for(self, data,
@@ -225,13 +241,15 @@ class TestAutoBackground:
         monkeypatch.setattr(_background, "prepareLRBackground", boom)
         _quiet(_run, A, lr, background="auto", calculate_pvalues=False)
         _quiet(_run, A, lr, background="auto", by_celltype=False)
+        _quiet(_run, A, lr, test="matched-gene", calculate_pvalues=False)
+        _quiet(_run, A, lr)             # the default test needs no background
 
     def test_no_panel_warning_with_enough_comparison_genes(self):
         A, lr_df = _make(n=500, g=640)
         lr = _quiet(la.tl.prepareLRInteraction, A, lr_df)
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
-            _, res = _run(A, lr, background="auto")
+            _, res = _run(A, lr, background="auto", test="matched-gene")
         assert not [m for m in _messages(record) if PANEL in m]
         assert res.attrs["laris_null"] == "matched-gene"
 
@@ -246,7 +264,8 @@ class TestAutoBackground:
                     return_type="anndata")
         bg = _quiet(la.tl.prepareLRBackground, path, lr_df, verbosity=0)
         _, two_step = _quiet(_run, path, lr, background=bg)
-        _, auto = _quiet(_run, path, lr, background="auto")
+        _, auto = _quiet(_run, path, lr, background="auto",
+                         test="matched-gene")
         _same(two_step, auto)
 
 
@@ -268,8 +287,13 @@ class TestUnmaskedMap:
         explicit = _quiet(la.tl.prepareLRInteraction, A, lr_df,
                           mask_unexpressed=True)
         assert (lr.X != explicit.X).nnz == 0
-        # the record of a default call is the one v0.15.0 wrote
-        assert dict(lr.uns["laris_diffusion"]) == {
+        # the settings of a default call are recorded as v0.15.0 wrote them;
+        # v0.17.0 adds the fingerprint of the cells and nothing else
+        fingerprint = {"n_obs", "cells_sha256", "cell_set_sha256",
+                       "coords_sha256"}
+        record = dict(lr.uns["laris_diffusion"])
+        assert fingerprint <= set(record)
+        assert {k: v for k, v in record.items() if k not in fingerprint} == {
             "number_nearest_neighbors": 20, "use_rep_spatial": "X_spatial",
             "sigma": "adaptive"}
         assert dict(explicit.uns["laris_diffusion"]) == dict(

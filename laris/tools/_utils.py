@@ -1302,6 +1302,99 @@ def _require_unique_gene_names(names, where: str) -> None:
             f"duplicated: {dup}. {fix}")
 
 
+def _detection_counts(X, labels, genes, groups) -> pd.DataFrame:
+    """Cells of each group in which each gene is non-zero (genes x groups, int).
+
+    The count the detection gate compares with its threshold
+    (:func:`_detection_gate`), returned so that it can be reported:
+    ``n_sender_expressing`` and ``n_receiver_expressing`` of the cell-type
+    results (v0.17.0). ``X`` is cells x genes with columns aligned to
+    ``genes``; ``labels`` gives each row's group.
+    """
+    lab = np.asarray(labels).astype(str)
+    if sp.issparse(X):
+        B = sp.csr_matrix(X, copy=True)
+        B.data = (B.data != 0).astype(np.float64)
+        B.eliminate_zeros()
+    else:
+        B = (np.asarray(X) != 0).astype(np.float64)
+    out = np.zeros((len(genes), len(groups)), dtype=np.int64)
+    for j, g in enumerate(groups):
+        rows = lab == str(g)
+        if rows.any():
+            out[:, j] = np.rint(np.asarray(
+                B[rows].sum(axis=0), dtype=np.float64).ravel()).astype(np.int64)
+    return pd.DataFrame(out, index=pd.Index(genes), columns=groups)
+
+
+def _check_no_duplicate_entries(X, what: str = "The expression matrix") -> None:
+    """Refuse a sparse matrix that stores an entry more than once.
+
+    scipy allows it (the stored parts add up), but LARIS counts stored
+    entries as detections and reads stored values one by one, so detection
+    fractions, the cell-type score, the label-free association and the
+    weaker-partner test would all be wrong without an error. A matrix in
+    canonical form passes at once; one with unsorted indices is checked on
+    a copy of its index arrays.
+    """
+    if not (sp.issparse(X) and getattr(X, 'format', None) in ('csr', 'csc')):
+        return
+    if X.has_canonical_format:
+        return
+    pattern = type(X)((np.ones(X.nnz, dtype=np.int8), X.indices.copy(),
+                       X.indptr.copy()), shape=X.shape)
+    pattern.sum_duplicates()
+    extra = int(X.nnz - pattern.nnz)
+    if extra:
+        raise ValueError(
+            f"{what} stores {extra:,} entries more than once (a sparse "
+            "matrix that is not in canonical form). LARIS counts stored "
+            "entries as detections, so its detection fractions, scores and "
+            "P values would be wrong. Sum them first, for example with "
+            "`adata.X.sum_duplicates()`.")
+
+
+def _check_min_contact_cells(min_contact_cells) -> None:
+    """``min_contact_cells`` must be a whole number >= 0."""
+    if (isinstance(min_contact_cells, bool)
+            or not isinstance(min_contact_cells, (int, np.integer))
+            or min_contact_cells < 0):
+        raise ValueError(
+            f"min_contact_cells must be an integer >= 0, got "
+            f"{min_contact_cells!r}")
+
+
+def _check_exponent(name: str, value) -> None:
+    """``spatial_weight`` and ``abundance_weight`` are exponents of terms of
+    the score: finite numbers >= 0."""
+    if (isinstance(value, bool)
+            or not isinstance(value, (int, float, np.integer, np.floating))
+            or not np.isfinite(value) or value < 0):
+        raise ValueError(
+            f"{name} must be a finite number >= 0, got {value!r}")
+
+
+def _direct_contact_counts(order1, cluster_mat) -> np.ndarray:
+    """Cells in direct contact, for every pair of cell types (N x N, int).
+
+    ``order1[b, i] > 0`` says that cell ``i`` has a cell of type ``b`` among
+    its neighbours on the co-localization graph (the cell itself is not its
+    own neighbour there); ``cluster_mat[a, i]`` says that cell ``i`` is of
+    type ``a``. For two different cell types the count is the number of
+    cells of ``a`` with a neighbour of ``b`` plus the number of cells of
+    ``b`` with a neighbour of ``a``; for a cell type with itself it is the
+    number of its cells that have a neighbour of their own type. Symmetric.
+    """
+    touch = sp.csr_matrix(order1, dtype=np.float64, copy=True)
+    touch.data = (touch.data > 0).astype(np.float64)
+    touch.eliminate_zeros()
+    member = sp.csr_matrix(cluster_mat, dtype=np.float64)
+    one_way = np.asarray((member @ touch.T).todense(), dtype=np.float64)
+    n = one_way + one_way.T
+    np.fill_diagonal(n, np.diag(one_way))
+    return np.rint(n).astype(np.int64)
+
+
 def _apply_detection_gate(spec: pd.DataFrame, gate: pd.DataFrame) -> pd.DataFrame:
     """``spec`` with every (gene, cell type) entry outside the gate set to 0.
 
@@ -1354,6 +1447,101 @@ def _cytome_detection_gate(source, genes, groups, groupby: str, modality: str,
         if opened_here:
             ds.close()
     return _detection_gate(X, labels, genes, groups, expressed_pct, min_cells)
+
+
+def _cytome_detection_counts(source, genes, groups, groupby: str,
+                             modality: str = 'RNA') -> pd.DataFrame:
+    """:func:`_detection_counts` on a cytome: the same streamed read as
+    :func:`_cytome_detection_gate` (the layer that held ``adata.X``)."""
+    from ..preprocessing._io import (_open_cytome, _cytome_gene_names,
+                                     _read_cytome_columns)
+
+    ds, opened_here = _open_cytome(source)
+    try:
+        names = _cytome_gene_names(ds)
+        first = {name: i for i, name in enumerate(names)}
+        missing = [g for g in genes if g not in first]
+        if missing:
+            raise ValueError(
+                f"{len(missing)} scored gene(s) are not in the cytome gene "
+                f"table under LARIS's gene names (e.g. {missing[:3]}), so their "
+                f"detection cannot be counted.")
+        cols = np.asarray([first[g] for g in genes], dtype=np.int64)
+        layer = _anndata_x_layer(ds, modality=modality)
+        X = _read_cytome_columns(ds, modality, layer, cols)
+        cells = ds.cells.to_pandas()
+        labels = cells[groupby].to_numpy()
+    finally:
+        if opened_here:
+            ds.close()
+    return _detection_counts(X, labels, genes, groups)
+
+
+def _support_columns(res: pd.DataFrame, adata, cytome_source, lr_adata,
+                     groupby: str, groups) -> pd.DataFrame:
+    """The cells behind every row, added as columns (v0.17.0).
+
+    ``n_sender_expressing`` / ``n_receiver_expressing``: cells of the sender
+    type in which the ligand is non-zero, and cells of the receiver type in
+    which the receptor is non-zero (the counts of the detection gate).
+    ``sender_fraction`` / ``receiver_fraction``: the same as shares of the
+    cell type. ``n_contact_cells``: cells of the two types in direct contact
+    (the count of the direct-contact rule). ``same_cell_type``: sender and
+    receiver are the same cell type. None of them enters the score.
+    """
+    groups = list(groups)
+    genes = list(pd.unique(np.concatenate([
+        res['ligand'].to_numpy(dtype=object),
+        res['receptor'].to_numpy(dtype=object)])))
+    if cytome_source is not None:
+        counts = _cytome_detection_counts(cytome_source, genes, groups, groupby)
+    else:
+        first = {name: i for i, name in enumerate(adata.var_names)}
+        pos = np.asarray([first[g] for g in genes], dtype=np.int64)
+        counts = _detection_counts(adata.X[:, pos],
+                                   adata.obs[groupby].to_numpy(), genes, groups)
+    size = (pd.Series(np.asarray(lr_adata.obs[groupby]).astype(str))
+            .value_counts().reindex([str(g) for g in groups]).fillna(0)
+            .to_numpy(dtype=np.float64))
+    c = counts.to_numpy()
+    gi = pd.Index(genes)
+    col = {str(g): j for j, g in enumerate(groups)}
+    s = np.fromiter((col[str(x)] for x in res['sender']), np.int64, len(res))
+    r = np.fromiter((col[str(x)] for x in res['receiver']), np.int64, len(res))
+    li = gi.get_indexer(res['ligand'])
+    ri = gi.get_indexer(res['receptor'])
+    res['n_sender_expressing'] = c[li, s]
+    res['n_receiver_expressing'] = c[ri, r]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        res['sender_fraction'] = np.where(size[s] > 0, c[li, s] / size[s], 0.0)
+        res['receiver_fraction'] = np.where(size[r] > 0, c[ri, r] / size[r], 0.0)
+    if len(res) and max(float(np.nanmax(res['sender_fraction'])),
+                        float(np.nanmax(res['receiver_fraction']))) > 1.0 + 1e-9:
+        # cannot happen when the two inputs describe the same cells with the
+        # same labels (checked at the start of runLARIS)
+        raise RuntimeError(
+            "A detection fraction above 1: the detection counts and the "
+            "cell type sizes do not come from the same cells or labels. "
+            "Please report this; the inputs passed the alignment check.")
+    contact = lr_adata.uns.get('cosg_lr', {}).get('n_contact_cells')
+    if contact is not None:
+        res['n_contact_cells'] = contact.to_numpy()[s, r]
+    res['same_cell_type'] = (s == r)
+    return res
+
+
+def _rank_in_class(res: pd.DataFrame) -> pd.Series:
+    """Rank of each row by ``interaction_score`` among the rows of its own
+    class: rows between two different cell types, or rows of a cell type with
+    itself. 1 is the highest score; ties share the smallest rank ('min')."""
+    same = res['same_cell_type'].to_numpy(dtype=bool)
+    out = pd.Series(np.zeros(len(res), dtype=np.int64), index=res.index)
+    for flag in (False, True):
+        m = same == flag
+        if m.any():
+            out[m] = res.loc[m, 'interaction_score'].rank(
+                ascending=False, method='min').astype(np.int64)
+    return out
 
 
 def _cosg_scores_from_cytome(
@@ -1766,6 +1954,7 @@ def _calculate_specificity_in_spatial_neighborhood(
     column_delimiter: str = '@@',
     section_key=None,
     return_internals: bool = False,
+    min_contact_cells: int = 3,
 ) -> pd.DataFrame:
     """
     Calculate cell type pair specificity scores in spatial neighborhoods.
@@ -1797,6 +1986,16 @@ def _calculate_specificity_in_spatial_neighborhood(
         Key under which to store results in lr_adata.uns.
     column_delimiter : str, default='@@'
         Delimiter used to separate attributes in multi-level column names.
+    min_contact_cells : int, default=3
+        Direct-contact rule (v0.17.0). A pair of cell types with fewer than
+        this many cells in direct contact on the co-localization graph gets
+        no co-localization field, so every one of its values is 0. The count
+        is, for two different cell types, the cells of the first with a
+        neighbour of the second plus the cells of the second with a
+        neighbour of the first; for a cell type with itself, its cells with
+        a neighbour of their own type. 0 switches the rule off (the
+        behaviour up to v0.16.2). The counts are stored in
+        ``lr_adata.uns[key_added]['n_contact_cells']``.
     
     Returns
     -------
@@ -1892,6 +2091,29 @@ def _calculate_specificity_in_spatial_neighborhood(
     
     # Get cell type pair interactions
     ctXct_cell, ctXct = _pairwise_row_multiply(order1, cell_types=groups_order)
+
+    # Direct-contact rule (v0.17.0). The field of a pair (A, B) is the product
+    # of the two neighbourhood compositions over ALL cells, so it is non-zero
+    # at a cell of a third type that has an A cell and a B cell among its
+    # neighbours, also when no A cell has a B neighbour: a thin layer of a
+    # third cell type bridges the two. Such a column holds small values only,
+    # its own unit then scales them up, and rows between cell types that
+    # never touch reach the top of the ranking. A pair with fewer than
+    # ``min_contact_cells`` cells in direct contact therefore gets no field.
+    # The rows are zeroed BEFORE the cosine, so the pair also leaves the sum
+    # over cell-type pairs in the regularization below and in the
+    # matched-gene null (an all-zero field scores 0 for every pseudo-pair).
+    _check_min_contact_cells(min_contact_cells)
+    n_contact = _direct_contact_counts(order1, cluster_mat)
+    if min_contact_cells > 0:
+        _has_contact = (n_contact >= min_contact_cells).ravel()   # row i * N + j, as built above
+        if not _has_contact.all():
+            ctXct_cell = (sp.diags(_has_contact.astype(np.float64))
+                          @ ctXct_cell).tocsr()
+            ctXct_cell.eliminate_zeros()
+            ctXct_cell.sort_indices()
+    n_contact = pd.DataFrame(n_contact, index=list(groups_order),
+                             columns=list(groups_order))
     
     # Row norms of the cell-type-pair composition vectors, needed to score
     # pseudo-pairs against the same columns (factorized null).
@@ -1928,7 +2150,11 @@ def _calculate_specificity_in_spatial_neighborhood(
         groupby=groupby,
         method='COSG',
         mu=mu,
+        min_contact_cells=int(min_contact_cells),
     )
+    # cells in direct contact per pair of cell types (rows and columns in
+    # the order of the cell types); reported as ``n_contact_cells``
+    lr_adata.uns[key_added]['n_contact_cells'] = n_contact
 
     ### No expression percentage filtering here, as it's already filtered in the ligand/receptor specificity calculation
     # # Get gene expression matrix
@@ -2028,6 +2254,7 @@ def _calculate_specificity_in_spatial_neighborhood(
             ctXct_cell=ctXct_cell,
             ctc_names=list(ctXct),
             y_norms=_y_norms,
+            n_contact=n_contact,
         )
         return cosg_lr_ctc, internals
     return cosg_lr_ctc
@@ -2270,7 +2497,7 @@ def _calculate_laris_score_by_celltype(
     prefilter_fdr: bool = True,
     prefilter_threshold: float = 0.0,
     score_threshold: float = 1e-6,
-    spatial_weight: float = 3.0,
+    spatial_weight: float = 0.0,
     use_conditional_pvalue: Optional[bool] = None,
     rescale: bool = True,
     section_key=None,
@@ -2281,6 +2508,8 @@ def _calculate_laris_score_by_celltype(
     min_null_support: Union[int, str] = 'auto',
     sort_by: str = 'interaction_score',
     min_cells: int = 3,
+    abundance_weight: float = 0.0,
+    min_contact_cells: int = 3,
 ) -> pd.DataFrame:
     """
     Calculate cell type-specific LARIS interaction scores with statistical testing.
@@ -2386,7 +2615,7 @@ def _calculate_laris_score_by_celltype(
         Numerical precision threshold. Scores below this are set to exactly 0.0
         to avoid floating-point artifacts in p-value calculations.
         
-    spatial_weight : float, default=3.0
+    spatial_weight : float, default=0.0
         Exponent applied to the spatial specificity score before it
         multiplies the cell-type interaction score:
         ``interaction_score *= max(delta, 0) ** spatial_weight``. Despite
@@ -2496,30 +2725,40 @@ def _calculate_laris_score_by_celltype(
     # =========================================================================
     # STEP 2: Calculate Diffused LR-score Distribution
     # =========================================================================
-    print("\n--- Step 2: Calculating diffused LR-score distribution ---")
-    
-    # Create binary version of lr_adata for presence/absence calculation
-    lr_adata_percentage = lr_adata.copy()
-    lr_adata_percentage.X = sp.csr_matrix(lr_adata_percentage.X)
-    lr_adata_percentage.X.data = np.ones_like(lr_adata_percentage.X.data)
-    
-    # Compute average expression per cell type
-    avg_gene_expr_lr = _compute_avg_expression(
-        lr_adata_percentage,
-        groupby=groupby,
-        warn=False
-    ).T
-    del lr_adata_percentage
-    
-    # Ensure column order matches cell type order
-    avg_gene_expr_lr = avg_gene_expr_lr.loc[:, gene_by_group_cosg.columns]
-    
-    print(f"  ✓ Computed diffused scores for {avg_gene_expr_lr.shape[0]} interactions")
+    # The share of each cell type's cells with a non-zero LR score (the
+    # abundance term of the score up to v0.16.2). It enters the score only
+    # with ``abundance_weight != 0`` (v0.17.0), so it is computed only then.
+    _check_exponent('abundance_weight', abundance_weight)
+    _check_exponent('spatial_weight', spatial_weight)
+    if abundance_weight != 0:
+        print("\n--- Step 2: Calculating diffused LR-score distribution ---")
+
+        # Create binary version of lr_adata for presence/absence calculation
+        lr_adata_percentage = lr_adata.copy()
+        lr_adata_percentage.X = sp.csr_matrix(lr_adata_percentage.X)
+        lr_adata_percentage.X.data = np.ones_like(lr_adata_percentage.X.data)
+
+        # Compute average expression per cell type
+        avg_gene_expr_lr = _compute_avg_expression(
+            lr_adata_percentage,
+            groupby=groupby,
+            warn=False
+        ).T
+        del lr_adata_percentage
+
+        # Ensure column order matches cell type order
+        avg_gene_expr_lr = avg_gene_expr_lr.loc[:, gene_by_group_cosg.columns]
+
+        print(f"  ✓ Computed diffused scores for {avg_gene_expr_lr.shape[0]} interactions")
+    else:
+        avg_gene_expr_lr = None
+        print("\n--- Step 2: abundance term not used (abundance_weight=0) ---")
 
     # =========================================================================
     # STEP 3: Compute Interaction Scores for All Sender-Receiver Pairs
     # =========================================================================
-    print(f"\n--- Step 3: Computing interaction scores (spatial_weight={spatial_weight}) ---")
+    print(f"\n--- Step 3: Computing interaction scores (spatial_weight={spatial_weight}, "
+          f"abundance_weight={abundance_weight}) ---")
     
     results = []
     n_processed = 0
@@ -2541,8 +2780,9 @@ def _calculate_laris_score_by_celltype(
         ligand_scores = gene_by_group_cosg.loc[ligand, :]
         receptor_scores = gene_by_group_cosg.loc[receptor, :]
         
-        # Get diffused LR scores per cell type
-        lr_by_group_cosg_i = avg_gene_expr_lr.loc[interaction_name]
+        # Get diffused LR scores per cell type (abundance term, if used)
+        if avg_gene_expr_lr is not None:
+            lr_by_group_cosg_i = avg_gene_expr_lr.loc[interaction_name]
         
         # Apply spatial weight transformation. The spatial specificity score
         # (delta) can be negative; clamp at 0 before powering, because
@@ -2564,15 +2804,21 @@ def _calculate_laris_score_by_celltype(
             columns=gene_by_group_cosg.columns
         )
         
-        # Incorporate diffused LR scores (sender × receiver outer product)
-        lr_interaction_df = pd.DataFrame(
-            np.outer(lr_by_group_cosg_i, lr_by_group_cosg_i),
-            index=gene_by_group_cosg.columns,
-            columns=gene_by_group_cosg.columns
-        )
-        
-        # Multiply the two components
-        interaction_df = lr_interaction_df.multiply(interaction_df)
+        # Incorporate diffused LR scores (sender × receiver outer product):
+        # the abundance term, used only with abundance_weight != 0. With
+        # abundance_weight=1 the arithmetic is that of v0.16.2, bit for bit.
+        if avg_gene_expr_lr is not None:
+            _share = np.outer(lr_by_group_cosg_i, lr_by_group_cosg_i)
+            if abundance_weight != 1:
+                _share = np.power(_share, abundance_weight)
+            lr_interaction_df = pd.DataFrame(
+                _share,
+                index=gene_by_group_cosg.columns,
+                columns=gene_by_group_cosg.columns
+            )
+
+            # Multiply the two components
+            interaction_df = lr_interaction_df.multiply(interaction_df)
         
         # Convert to long format
         interaction_df = interaction_df.reset_index().melt(
@@ -2653,8 +2899,16 @@ def _calculate_laris_score_by_celltype(
         sigma=sigma,
         return_by_group=True,
         key_added='cosg_lr',
-        column_delimiter='@@'
+        column_delimiter='@@',
+        min_contact_cells=min_contact_cells,
     )
+    _n_contact = lr_adata.uns['cosg_lr']['n_contact_cells'].to_numpy()
+    _n_pairs_ct = _n_contact.shape[0] * (_n_contact.shape[0] + 1) // 2
+    _n_without = int((np.triu(_n_contact < min_contact_cells)).sum()) \
+        if min_contact_cells > 0 else 0
+    print(f"  - Direct-contact rule (min_contact_cells={min_contact_cells}): "
+          f"{_n_without} of {_n_pairs_ct} pairs of cell types (a cell type "
+          f"with itself included) have too few touching cells and score 0")
     
     if background is not None:
         cosg_lr_ctc, _ctc_internals = cosg_lr_ctc
@@ -2691,6 +2945,10 @@ def _calculate_laris_score_by_celltype(
     
     n_zero_after = (res_laris['interaction_score'] == 0.0).sum()
     print(f"  - After: {n_zero_after:,} scores set to exactly 0.0")
+
+    # The cells behind every row (v0.17.0); none of these columns enters the score
+    res_laris = _support_columns(res_laris, adata, cytome_source, lr_adata,
+                                 groupby, gene_by_group_cosg.columns)
     
     # =========================================================================
     # STEP 5: Statistical Significance Testing (Optional)
@@ -2723,6 +2981,7 @@ def _calculate_laris_score_by_celltype(
             mu_celltype=mu,
             min_null_support=min_null_support,
             score_threshold=score_threshold,
+            abundance_weight=abundance_weight,
         )
         res_laris['p_value'] = _pv['p_value']
         # Pairs with a gene whose matched set is truncated (the few most
@@ -3039,9 +3298,20 @@ def _calculate_laris_score_by_celltype(
     print(f"Score range: [{res_laris['interaction_score'].min():.6f}, "
           f"{res_laris['interaction_score'].max():.6f}]")
 
+    # Rank within the row's class (v0.17.0): rows between two cell types and
+    # rows of a cell type with itself are ranked apart. A cell type is always
+    # its own neighbour, so the co-localization term says little for the
+    # second class, and mixing the two rankings hides how many of the top
+    # rows are of that kind.
+    res_laris['rank_in_class'] = _rank_in_class(res_laris)
+
     # Set attrs at the end: intermediate DataFrame operations do not reliably
     # propagate .attrs. The factor is also stored in lr_adata.uns above.
     res_laris.attrs['laris_scale_factor'] = float(scale_factor)
+    res_laris.attrs['laris_score'] = dict(
+        spatial_weight=float(spatial_weight),
+        abundance_weight=float(abundance_weight),
+        min_contact_cells=int(min_contact_cells))
 
     return res_laris
 

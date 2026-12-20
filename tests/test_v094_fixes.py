@@ -259,6 +259,7 @@ class TestRunLARISBehaviour:
                 groupby="cell_type",
                 n_cells_expressed_threshold=1,
                 n_permutations=50,
+                background="legacy",      # the sampled test, whose floor n_permutations sets
             )
         return lr_adata, res, caught
 

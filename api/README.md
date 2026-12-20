@@ -6,21 +6,24 @@ Every public function, generated from its docstring. For worked examples on real
 
 ## [`laris.tl`](tl.md): Analysis
 
-LR scores, the matched-gene background and exact P values, cross-condition comparison, decoy controls.
+LR scores, the cell type-specific table and its significance test, the matched-gene background of the earlier test, cross-condition comparison, rewired-database measurements.
 
 | Function | Summary |
 |---|---|
 | [`prepareLRInteraction`](tl.md#preparelrinteraction) | Calculate ligand-receptor interaction scores using spatial neighborhood information. |
+| [`spatialAssociation`](tl.md#spatialassociation) | Label-free spatial association of each ligand with its receptor. |
 | [`prepareLRBackground`](tl.md#preparelrbackground) | Build the matched-gene background for factorized null p-values. |
-| [`permuteLRPairs`](tl.md#permutelrpairs) | Build a decoy LR database: the calibration control for this test. |
+| [`permuteLRPairs`](tl.md#permutelrpairs) | Build a rewired LR database: a measurement of what the pairing adds. |
 | [`decoyFDR`](tl.md#decoyfdr) | Empirical pairing-FDR for each target row, by target-decoy estimation. |
 | [`computeDecoyFDR`](tl.md#computedecoyfdr) | One-call target-decoy FDR: build the decoy, run it, return q_decoy. |
 | [`decoyReport`](tl.md#decoyreport) | Dataset-level summary of what the database contributes over chance. |
 | [`LRBackground`](tl.md#lrbackground) | Product of `prepareLRBackground`; consumed by `runLARIS`. |
 | [`runLARIS`](tl.md#runlaris) | Identify spatially-specific ligand-receptor interactions using LARIS algorithm. |
+| [`traceLARIS`](tl.md#tracelaris) | Trace rows of the cell type-specific table back to the cells that supply their spatial evidence. |
 | [`compareLARIS`](tl.md#comparelaris) | Compare LARIS cell-cell communication results across conditions. |
 | [`compareLARISMatched`](tl.md#comparelarismatched) | Compare conditions on cell-level LR scores at matched cell states. |
 | [`compareLARISCounts`](tl.md#comparelariscounts) | Differential ligand-receptor testing on raw spatial counts via QL-NB GLM. |
+| [`rateAccounting`](tl.md#rateaccounting) | Tabulate why the total and the matched rate of each row differ, subject by subject. |
 | [`BothComparisons`](tl.md#bothcomparisons) | Result container returned by `compareLARISCounts` for `estimand='both'`. |
 | [`combineComparisons`](tl.md#combinecomparisons) | Combine two comparison tables into one p-value per interaction. |
 | [`buildJointEmbedding`](tl.md#buildjointembedding) | Build a joint expression embedding across samples, in `obsm[key_added]`. |

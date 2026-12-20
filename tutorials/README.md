@@ -9,6 +9,17 @@ single-sample tutorials). Tutorial 09 and the run times quoted in
 tutorials 04, 05, 07 and 08 date from v0.16.1, which v0.16.2 does not
 change.
 
+**LARIS v0.17.0 changes the cell type score and the default significance test**
+(see the release notes). The tutorials have not yet been re-run on v0.17.0.
+Run as written with v0.17.0, the cell type results differ from those
+shown: on the tutorial tonsil, tutorial 01 gives 3 / 27 / 138 calls at
+FDR < 0.01 / 0.05 / 0.10 instead of 8 / 48 / 131. To reproduce the
+outputs shown, install `laris==0.16.2`, or pass
+`spatial_weight=3, abundance_weight=1, min_contact_cells=0` together
+with `background=bg` to `runLARIS`. Without `background=`, v0.17.0 runs
+its new default test, the weaker-partner test. A refresh of the tutorials
+for v0.17.0 will follow.
+
 The tutorials are organized into three progressive tracks. File names
 keep their original numeric prefixes (`01` through `09`) so existing
 links remain stable.

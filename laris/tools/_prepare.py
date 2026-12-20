@@ -14,6 +14,7 @@ from sklearn.neighbors import kneighbors_graph
 from sklearn.preprocessing import normalize
 
 from . import _utils
+from . import _alignment
 from .._compat import _UNSET, resolve_data_arg
 from ..preprocessing._io import (
     DIFFUSION_KEY,
@@ -306,6 +307,12 @@ def prepareLRInteraction(
         )
 
     X_spatial = adata.obsm[use_rep_spatial].copy()
+    if not adata.obs_names.is_unique:
+        raise ValueError(
+            "prepareLRInteraction: the cell names (.obs_names) are not "
+            "unique. runLARIS matches the LR scores to the expression data "
+            "by cell name; make the names unique first, for example with "
+            "adata.obs_names_make_unique().")
 
     # Ensure the expression matrix is sparse so downstream .multiply() /
     # .maximum() work. A dense array is converted to CSR.
@@ -366,6 +373,13 @@ def prepareLRInteraction(
     # that a background was built with the same graph before any work.
     diffusion = _diffusion_record(number_nearest_neighbors, use_rep_spatial,
                                   sigma, section_key, mask_unexpressed)
+    # ... and a fingerprint of the cells (v0.17.0): runLARIS combines these
+    # scores with the expression data row by row and checks that both
+    # describe the same cells; the fingerprint also shows when the scores
+    # were subset after they were computed.
+    diffusion.update(_alignment.cell_fingerprint(
+        adata.obs_names, coords=X_spatial,
+        sections=_utils._resolve_sections(adata, section_key, adata.n_obs)))
     if (not mask_unexpressed and return_type != 'cytome'
             and n_obs * len(lr_names) > _UNMASKED_DENSE_WARN):
         warnings.warn(

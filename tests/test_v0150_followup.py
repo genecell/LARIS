@@ -97,7 +97,11 @@ class TestDiffusionSigma:
         lr = _quiet(la.tl.prepareLRInteraction, A, lr_df,
                     use_rep_spatial="X_spatial", sigma=7.5,
                     number_nearest_neighbors=15)
-        assert lr.uns["laris_diffusion"] == {
+        fingerprint = {"n_obs", "cells_sha256", "cell_set_sha256",
+                       "coords_sha256"}       # of the cells (v0.17.0)
+        record = dict(lr.uns["laris_diffusion"])
+        assert fingerprint <= set(record)
+        assert {k: v for k, v in record.items() if k not in fingerprint} == {
             "number_nearest_neighbors": 15, "use_rep_spatial": "X_spatial",
             "sigma": 7.5}
 

@@ -23,8 +23,9 @@ API = ROOT / "api"
 
 MODULES = [
     ("tl", "Analysis",
-     "LR scores, the matched-gene background and exact P values, "
-     "cross-condition comparison, decoy controls."),
+     "LR scores, the cell type-specific table and its significance test, "
+     "the matched-gene background of the earlier test, "
+     "cross-condition comparison, rewired-database measurements."),
     ("pl", "Plotting", "Heatmaps, networks, dot plots, spatial maps and comparison volcanoes."),
     ("pp", "Reading data", "Cytome readers and multi-sample coordinate offsets."),
     ("datasets", "Datasets", "The bundled ligand-receptor database."),

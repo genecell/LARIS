@@ -456,6 +456,23 @@ def readCytome(
             ds.close()
 
 
+def _cytome_cell_table(source, obs_name_column: str = 'barcode') -> pd.DataFrame:
+    """The cells table of a cytome as cell metadata, with the cell names
+    :func:`readCytome` gives its AnnData. Read without touching the
+    expression, so that runLARIS can check a streamed cytome against the LR
+    scores (same cells, same order, same labels)."""
+    ds, opened_here = _open_cytome(source)
+    try:
+        obs = _restore_cell_dtypes(ds, ds.cells.to_pandas().copy())
+        if obs_name_column in obs.columns:
+            obs.index = obs[obs_name_column].astype(str)
+        obs.index.name = None
+        return obs
+    finally:
+        if opened_here:
+            ds.close()
+
+
 def _ensure_expression_anndata(
     source,
     genes: Optional[List[str]] = None,

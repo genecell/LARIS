@@ -414,8 +414,9 @@ class TestFactorizedPvalues:
         A, lr_df, lr, bg = fixture
         _, res = _quiet(la.tl.runLARIS, lr.copy(), A, use_rep="X_spatial",
                         use_rep_spatial="X_spatial", groupby="ct",
-                        n_cells_expressed_threshold=5,
+                        n_cells_expressed_threshold=5, background="legacy",
                         specificity_reference="all", n_permutations=200)
+        assert res.attrs["laris_null"] == "legacy"
         assert res.p_value.notna().any()
         assert res.p_value.dropna().min() >= 1 / 201
 
@@ -546,6 +547,15 @@ class TestGroupbyValidation:
         ct = lr2.obs["ct"].astype(object).copy()
         ct.iloc[:5] = np.nan
         lr2.obs["ct"] = ct
+        # unlabelled cells in the LR object only: the two inputs disagree
+        # (v0.17.0 checks that before anything else)
+        with pytest.raises(ValueError, match="differs between the LR object"):
+            _quiet(la.tl.runLARIS, lr2, A, use_rep="X_spatial",
+                   use_rep_spatial="X_spatial", groupby="ct",
+                   n_cells_expressed_threshold=5)
+        # unlabelled in both: the instruction to drop or label them
+        A = A.copy()
+        A.obs["ct"] = ct.to_numpy()
         with pytest.raises(ValueError, match="missing value"):
             _quiet(la.tl.runLARIS, lr2, A, use_rep="X_spatial",
                    use_rep_spatial="X_spatial", groupby="ct",
@@ -1280,7 +1290,8 @@ class TestNPermutationsIsLegacyOnly:
                                specificity_reference="all")
         msgs = [str(x.message) for x in w
                 if issubclass(x.category, FutureWarning)]
-        assert any("ignored when background=" in m for m in msgs), msgs
+        assert any("n_permutations is ignored by the matched-gene test" in m
+                   for m in msgs), msgs
         assert any("n_matched_genes" in m for m in msgs), msgs
 
     def test_silent_when_left_at_default(self, fixture):
@@ -1304,7 +1315,7 @@ class TestNPermutationsIsLegacyOnly:
             with contextlib.redirect_stdout(io.StringIO()):
                 la.tl.runLARIS(lr.copy(), A, use_rep="X_spatial",
                                use_rep_spatial="X_spatial", groupby="ct",
-                               n_permutations=200,
+                               n_permutations=200, background="legacy",
                                n_cells_expressed_threshold=5,
                                specificity_reference="all")
         assert not [x for x in w if issubclass(x.category, FutureWarning)

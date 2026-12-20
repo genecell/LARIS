@@ -187,13 +187,16 @@ V0161_ORDER = ['lr_data', 'data', 'use_rep', 'n_nearest_neighbors', 'random_seed
 
 
 def test_no_positional_argument_moved():
-    """min_cells_celltype is added after sort_by, so every v0.16.1 parameter keeps its position (item 3a)."""
+    """min_cells_celltype (v0.16.2) and the arguments of v0.17.0 are added after sort_by, so every v0.16.1
+    parameter keeps its position (item 3a)."""
     import inspect
     names = list(inspect.signature(la.tl.runLARIS).parameters)
     i = V0161_ORDER.index("sort_by") + 1
     assert names[:i] == V0161_ORDER[:i]
     assert names[i] == "min_cells_celltype"
-    assert names[i + 1:] == V0161_ORDER[i:]
+    added = names[i + 1:len(names) - len(V0161_ORDER[i:])]
+    assert added[:2] == ["abundance_weight", "min_contact_cells"]      # v0.17.0, in this order
+    assert names[len(names) - len(V0161_ORDER[i:]):] == V0161_ORDER[i:]
 
 
 def test_api_signatures_are_valid_python():

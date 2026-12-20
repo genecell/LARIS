@@ -313,7 +313,7 @@ class TestLegacyPath:
                                use_rep_spatial="X_spatial", groupby="ct",
                                specificity_reference="all",
                                n_cells_expressed_threshold=5,
-                               n_permutations=200,
+                               n_permutations=200, background="legacy",
                                use_conditional_pvalue=False)
 
 

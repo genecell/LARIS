@@ -5,6 +5,8 @@ Core analysis for ligand-receptor interaction in spatial transcriptomics:
 
 - prepareLRInteraction: spatially diffused ligand-receptor scores
 - runLARIS: spatially specific LR pairs and cell-type interaction scores
+- spatialAssociation: label-free spatial association of ligand and receptor
+- traceLARIS: which cells supply the spatial evidence of a row (a diagnostic)
 - compareLARIS: comparison of results across experimental conditions
 
 Readers and data preparation live in ``laris.pp``.
@@ -15,9 +17,11 @@ from ._background import (prepareLRBackground, LRBackground,
                           permuteLRPairs, decoyFDR,
                           computeDecoyFDR, decoyReport)
 from ._runLARIS import runLARIS
+from ._trace import traceLARIS
+from ._labelfree import spatialAssociation
 from ._compareLARIS import compareLARIS, combineComparisons
 from ._compareMatched import compareLARISMatched
-from ._compareCounts import compareLARISCounts, BothComparisons
+from ._compareCounts import compareLARISCounts, BothComparisons, rateAccounting
 from ._embedding import buildJointEmbedding
 
 # Backwards compatibility: readCytome moved to laris.pp (it is a reader,
@@ -26,6 +30,7 @@ from ..preprocessing._io import readCytome
 
 __all__ = [
     'prepareLRInteraction',
+    'spatialAssociation',
     'prepareLRBackground',
     'permuteLRPairs',
     'decoyFDR',
@@ -33,9 +38,11 @@ __all__ = [
     'decoyReport',
     'LRBackground',
     'runLARIS',
+    'traceLARIS',
     'compareLARIS',
     'compareLARISMatched',   # alias entry; compareLARIS(AnnData) is canonical
     'compareLARISCounts',
+    'rateAccounting',
     'BothComparisons',
     'combineComparisons',
     'buildJointEmbedding',

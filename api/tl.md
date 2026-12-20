@@ -2,21 +2,24 @@
 
 <!-- Generated from the docstrings by tools/make_api_docs.py; do not edit by hand. -->
 
-LR scores, the matched-gene background and exact P values, cross-condition comparison, decoy controls.
+LR scores, the cell type-specific table and its significance test, the matched-gene background of the earlier test, cross-condition comparison, rewired-database measurements.
 
 | Function | Summary |
 |---|---|
 | [`prepareLRInteraction`](#preparelrinteraction) | Calculate ligand-receptor interaction scores using spatial neighborhood information. |
+| [`spatialAssociation`](#spatialassociation) | Label-free spatial association of each ligand with its receptor. |
 | [`prepareLRBackground`](#preparelrbackground) | Build the matched-gene background for factorized null p-values. |
-| [`permuteLRPairs`](#permutelrpairs) | Build a decoy LR database: the calibration control for this test. |
+| [`permuteLRPairs`](#permutelrpairs) | Build a rewired LR database: a measurement of what the pairing adds. |
 | [`decoyFDR`](#decoyfdr) | Empirical pairing-FDR for each target row, by target-decoy estimation. |
 | [`computeDecoyFDR`](#computedecoyfdr) | One-call target-decoy FDR: build the decoy, run it, return q_decoy. |
 | [`decoyReport`](#decoyreport) | Dataset-level summary of what the database contributes over chance. |
 | [`LRBackground`](#lrbackground) | Product of `prepareLRBackground`; consumed by `runLARIS`. |
 | [`runLARIS`](#runlaris) | Identify spatially-specific ligand-receptor interactions using LARIS algorithm. |
+| [`traceLARIS`](#tracelaris) | Trace rows of the cell type-specific table back to the cells that supply their spatial evidence. |
 | [`compareLARIS`](#comparelaris) | Compare LARIS cell-cell communication results across conditions. |
 | [`compareLARISMatched`](#comparelarismatched) | Compare conditions on cell-level LR scores at matched cell states. |
 | [`compareLARISCounts`](#comparelariscounts) | Differential ligand-receptor testing on raw spatial counts via QL-NB GLM. |
+| [`rateAccounting`](#rateaccounting) | Tabulate why the total and the matched rate of each row differ, subject by subject. |
 | [`BothComparisons`](#bothcomparisons) | Result container returned by `compareLARISCounts` for `estimand='both'`. |
 | [`combineComparisons`](#combinecomparisons) | Combine two comparison tables into one p-value per interaction. |
 | [`buildJointEmbedding`](#buildjointembedding) | Build a joint expression embedding across samples, in `obsm[key_added]`. |
@@ -109,6 +112,128 @@ and receptor expression levels.
 
 ---
 
+<a id="spatialassociation"></a>
+
+### `la.tl.spatialAssociation`
+
+```python
+la.tl.spatialAssociation(
+    data,
+    lr_df,
+    use_rep_spatial='X_spatial',
+    number_nearest_neighbors=20,
+    sigma='adaptive',
+    section_key=None,
+    counts_layer=None,
+    library_size=None,
+    x_is_log1p=None,
+    block_size=None,
+)
+```
+
+Label-free spatial association of each ligand with its receptor.
+
+For every LR pair, without cell type labels: are the cells around a
+ligand-carrying cell richer in the receptor than the tissue average,
+and the other way round? The statistic is
+
+```text
+L = (l' K r - sum_i K_ii l_i r_i) / (|l| |r|),   K = W' W,
+```
+
+where `l` and `r` are the two genes' values over the cells minus
+their means and `W` holds the diffusion weights of
+`prepareLRInteraction`, each row divided by its sum. It belongs to
+the family of Lee's L and the bivariate Moran statistic. Three choices
+make it usable for ranking LR pairs:
+
+- It is centred, so a pair expressed evenly over the tissue scores 0,
+  and so does a pair whose two genes are scattered independently,
+  whatever share of the cells carries them. A pair confined to one
+  place scores the same whether the place is small or large.
+- It leaves out the product of ligand and receptor in the same cell
+  (the `K_ii` term), so co-expression in the same cells is not read
+  as a spatial association.
+- It is computed on values per unit of sequencing depth **without the
+  log**. With log values, or with raw counts, a pair of genes with no
+  biology at all scores above zero wherever depth differs between
+  regions or cell types, more so the higher the expression.
+
+What it measures is whether the two genes share a territory. A ligand
+and a receptor expressed in two adjacent compartments that do not
+overlap score low or negative; the cell-type analysis of
+`runLARIS` is the tool for signalling across a border.
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `data` | AnnData | Expression with spatial coordinates in `.obsm[use_rep_spatial]`. |
+| `lr_df` | pd.DataFrame | Ligand-receptor pairs, with columns 'ligand' and 'receptor'. Pairs with a gene that is not in `data` are left out. |
+| `use_rep_spatial` | str, default='X_spatial' | Key in `.obsm` with the coordinates. |
+| `number_nearest_neighbors` | int, default=20 | Number of nearest cells in a neighbourhood (the cell itself is added). |
+| `sigma` | float or 'adaptive', default='adaptive' | Bandwidth of the exponential kernel, as in `prepareLRInteraction`. |
+| `section_key` | str, optional | Column in `.obs` naming the tissue section of each cell; neighbourhoods are then built within sections. |
+| `counts_layer` | str, optional | Layer with raw counts. When given, the values are these counts divided by each cell's depth. When None, the values come from `.X`, and what `.X` holds is read from its values: raw counts are divided by depth; log1p-transformed values have the log undone; depth-normalised values without a log are used as they are (see `x_is_log1p`). What `.X` holds is read over all its genes, not only the LR genes. Values that are not counts-based are used as they are; negative values (scaled or residual data) never have a log undone and raise a warning. The input that was used is recorded in the result. |
+| `library_size` | str or array, optional | Sequencing depth of each cell: a column of `.obs` (for example 'total_counts' from scanpy's quality-control metrics) or one value per cell. With counts it replaces each cell's total over the genes of `data`, which is not the depth when `data` holds only part of the genes. With normalised values in `.X` the depth cannot be read from the data, and this argument is what makes the depth-adjusted column possible. |
+| `x_is_log1p` | bool, optional | Whether `.X` is log1p-transformed. None (the default) decides from the values: counts multiplied by one factor per cell are recognised by every value of a cell being a whole multiple of one unit (the smallest value), as they are or, when they are not, after undoing a log1p (base e, 2 or 10); where neither is recognisable the record of `scanpy.pp.log1p` in `data.uns['log1p']` decides. Pass True or False to override. Ignored with `counts_layer`. |
+| `block_size` | int, optional | Cells per block when the smoothed values are formed. Changes peak memory, not the result. |
+
+**Returns**
+
+- **pd.DataFrame**
+
+  One row per LR pair, indexed by "ligand::receptor", sorted by
+  `spatial_association` (descending), with columns:
+
+  - 'ligand', 'receptor'
+  - 'spatial_association': the statistic on values per depth without
+    the log.
+  - 'spatial_association_z': the statistic divided by its noise level,
+    the standard deviation it has when the two genes are placed over
+    the cells at random, independently of each other. That level is
+    one number of the graph, `||P (K - diag K) P||_F / (n - 1)`
+    with `P` the centring matrix: exact for any two genes, however
+    widely they are expressed, and it needs no random draws. For
+    genes placed at random, values above about 3 are rare when both
+    are detected in a hundred cells or more; a pair resting on a
+    handful of cells has the same spread but a heavier tail and can
+    reach far higher values by chance.
+
+    **It is not a test of association between two real genes.** Real
+    genes follow cell types and tissue regions, so two genes that
+    have nothing to do with each other usually differ from zero by
+    several noise levels, in either direction: of random gene pairs
+    outside the LR database, 5% exceeded 3 in a Slide-tags tonsil and
+    10% in a Visium HD section. Use the column to set aside pairs
+    that cannot be told from noise, not to call a pair significant.
+    (When the coordinates of the cells are shuffled instead, a pair
+    whose two genes are correlated within cells by `r` spreads
+    `sqrt(1 + r^2)` times as widely.)
+  - 'spatial_association_depth_adjusted': the same statistic on the
+    log values with log depth regressed out of both genes: a second,
+    independent way to remove depth, for comparison. The log is
+    taken of the values as given (counts: at the median depth), so
+    unlike the statistic itself this column changes a little with the
+    normalisation target. NaN when the depth is not known.
+  - 'n_cells_ligand', 'n_cells_receptor': cells in which each gene is
+    detected. Filter on these: see the note on rare genes above.
+
+  `.attrs['laris_spatial_association']` records the input that was
+  used, the graph settings and the noise level (`noise_sd`).
+
+**See also:** `runLARIS`
+
+**Examples**
+
+```python
+>>> import laris as la
+>>> sa = la.tl.spatialAssociation(adata, lr_df, counts_layer='counts')
+>>> sa[(sa.n_cells_ligand >= 100) & (sa.n_cells_receptor >= 100)].head()
+```
+
+---
+
 <a id="preparelrbackground"></a>
 
 ### `la.tl.prepareLRBackground`
@@ -136,6 +261,10 @@ la.tl.prepareLRBackground(
 ```
 
 Build the matched-gene background for factorized null p-values.
+
+This is the background of the matched-gene test of v0.15 and v0.16
+(`runLARIS(..., background=bg)` or `test='matched-gene'`). The
+default test of v0.17.0, the weaker-partner test, does not use one.
 
 One background serves every `runLARIS` call on the same cells: the
 Gram tables depend only on the spatial graphs and the gene pool, not on
@@ -195,7 +324,7 @@ la.tl.permuteLRPairs(
 )
 ```
 
-Build a decoy LR database: the calibration control for this test.
+Build a rewired LR database: a measurement of what the pairing adds.
 
 LARIS's p-value is a *competitive* test in the sense of Goeman &
 Bühlmann (2007): it asks whether a real ligand-receptor pair beats
@@ -212,11 +341,27 @@ database pairs win on merit. Such a run can therefore return *more*
 calls than the real one, and that is not evidence of a defect. See
 tutorial 07.
 
-This function builds the control that does apply: a database of the
-same size in which the pairings are random. Every returned pair is a
-decoy, so a correctly calibrated run over it should yield p-values
-that are close to uniform and essentially no FDR-significant calls,
-at any dataset size.
+This function builds a database of the same size in which the
+pairings are random. A run over it measures how much of a result
+depends on the curated pairing.
+
+**It is not a null for this test, and its calls are not false
+positives.** A call says that a pair is specific to a sender-receiver
+pair beyond expression-matched gene pairs. Two genes that mark
+neighbouring cell types meet that definition whether or not they
+bind each other, so a run over a rewired database is expected to
+yield calls. Read their number beside the number of calls of the
+real database. Do not read it as an error rate, and do not choose a
+threshold or a setting by it. (Up to v0.16.2 this docstring said
+that such a run should give essentially no calls. That was wrong.)
+
+Data without signal are a different matter. The Benjamini-Hochberg
+step is run within each sender-receiver pair, so on fully permuted
+data about 5% of the tested sender-receiver pairs can carry a call
+at FDR < 0.05, and not more on average. Random pairs of genes from
+outside the database, in whole-transcriptome data, are drawn from
+the same pool as the matched genes and should stay near that level
+as well.
 
 **Parameters**
 
@@ -245,7 +390,9 @@ at any dataset size.
 ...                                   use_rep_spatial="X_spatial")
 >>> _, res_d = la.tl.runLARIS(lr_d, adata, groupby="cell_type",
 ...                           background=bg_d)
->>> (res_d.p_value_fdr < 0.05).sum()      # should be ~0
+>>> n_rewired = (res_d.p_value_fdr < 0.05).sum()
+>>> # A measurement to read beside the real database's number of
+>>> # calls. It is not expected to be zero and is not an error rate.
 ```
 
 ---
@@ -514,16 +661,22 @@ la.tl.runLARIS(
     prefilter_fdr=True,
     prefilter_threshold=0.0,
     score_threshold=1e-06,
-    spatial_weight=3.0,
+    spatial_weight=0.0,
     use_conditional_pvalue=None,
     rescale=True,
     cosg_backend='auto',
     specificity_reference='lr',
     section_key=None,
-    background=None,
+    background='auto',
     min_null_support='auto',
     sort_by='interaction_score',
     min_cells_celltype=3,
+    abundance_weight=0.0,
+    min_contact_cells=3,
+    counts_layer=None,
+    library_size=None,
+    spatial_association=False,
+    test='auto',
 )
 ```
 
@@ -536,18 +689,40 @@ computes cell type-specific interaction scores with optional statistical testing
 
 This is the main analytical function of the LARIS package, providing:
 
-1. **Spatial Specificity Analysis**: Identifies LR pairs that show non-random
-   spatial co-localization patterns (higher scores = stronger spatial organization)
+1. **Label-free analysis** (no cell types): one row per LR pair,
+   ranked by `score`, the spatial specificity of the pair's map: the
+   cosine between the map and its neighbourhood aggregate, minus `mu`
+   times an analytic approximation of that cosine on a shuffled graph.
+   It is descriptive, not a test: it rises with the share of cells that
+   carry the pair and with the smoothing that built the map, so a
+   broadly expressed pair can score high. Pairs carried by at least
+   `n_cells_expressed_threshold` cells come first. With
+   `spatial_association=True` the table also carries the label-free
+   association of `spatialAssociation` (descriptive columns; they
+   never rank the table).
 
-2. **Cell type-specific Scores**: Integrates spatial specificity with cell type
-   expression specificity and spatial co-localization to identify which sender-
-   receiver cell type pairs are communicating via which LR pairs
+2. **Cell type-specific Scores**: for every LR pair and every ordered
+   pair of cell types, `interaction_score` is the product of two terms
+   (v0.17.0): how specific the ligand is to the sender and the receptor
+   to the receiver (COSG), and how specifically the pair's cell-level
+   map sits where the two cell types are neighbours (co-localization).
+   A pair of cell types with fewer than `min_contact_cells` cells in
+   direct contact scores 0. Up to v0.16.2 the score also multiplied by
+   the cubed spatial specificity of the LR pair and by the share of each
+   cell type's cells with a non-zero LR score; pass
+   `spatial_weight=3, abundance_weight=1, min_contact_cells=0` to get
+   that score back.
 
-3. **Statistical Testing**: P values with FDR correction for the cell
-   type-specific scores. The documented test compares every LR pair with
-   expression-matched gene pairs and needs `background=` (an
-   `LRBackground` from `prepareLRBackground`, or `'auto'`).
-   Without it an older sampled test runs, and a warning says so.
+3. **Statistical Testing**: P values, adjusted by Benjamini-Hochberg,
+   for the cell type-specific table. The default (v0.17.0) is the
+   weaker-partner test: the ligand is ranked by its specificity to the
+   sender and the receptor by its specificity to the receiver, each
+   among genes of the same detection, mean and variance in the same
+   data, and a row is called when even its weaker partner ranks higher
+   than expected for a random pair of such genes. It needs nothing
+   prepared. `test` says what a call means and what it does not
+   mean. The tests of earlier versions stay available through
+   `test`.
 
 **Parameters**
 
@@ -560,11 +735,11 @@ This is the main analytical function of the LARIS package, providing:
 | `random_seed` | int, default=27 | Random seed for reproducibility of permutation tests. |
 | `n_repeats` | int, default=3 | Number of random permutations to generate the null distribution for spatial specificity scoring. More repeats give more stable estimates. |
 | `mu` | float, default=0.25 | Strength of the null subtraction in the spatial specificity score: `score = cos_observed - mu * cos_shuffled`. Larger values subtract the randomized-background signal more strongly and are more conservative; mu=1 corresponds to the plain difference Delta = cos_observed - cos_shuffled. The default 0.25 matches the value used in the LARIS manuscript analyses. Not to be confused with `mu_celltype`, which is the (unrelated) COSG regularization parameter for cell type specificity. (Changed from 1 to 0.25 in v0.10.0; pass mu=1 to reproduce pre-0.10 results.)<br><br>With the default 0.25 only a quarter of the random-graph expectation is removed, so a pair keeps most of its score when the cells' positions carry no information (on a tonsil dataset the median score fell by 9% after all coordinates were permuted). The score ranks pairs; it is not a test of spatial structure on its own. |
-| `sigma` | float or 'adaptive', default='adaptive' | Bandwidth of the exponential kernel converting spatial k-NN distances to edge weights in the spatial specificity step (`exp(-d / sigma)`). 'adaptive' uses half the mean k-NN edge distance, which makes results independent of coordinate units (chip pixels, image pixels, or micrometres) and platform spot spacing, and matches the kernel used by prepareLRInteraction and the cell-type co-localization step. A numeric value is an absolute distance in coordinate units. (Changed from a fixed 100 to 'adaptive' in v0.10.0; pass sigma=100 to reproduce pre-0.10 results, which assumed roughly-micrometre coordinates.) |
+| `sigma` | float or 'adaptive', default='adaptive' | Bandwidth of the exponential kernel converting spatial k-NN distances to edge weights in the spatial specificity step (`exp(-d / sigma)`). 'adaptive' uses half the mean k-NN edge distance, which makes results independent of coordinate units (chip pixels, image pixels, or micrometres) and platform spot spacing, and matches the kernel used by prepareLRInteraction and the cell-type co-localization step. It is one bandwidth for the whole tissue (a tissue-wide mean), not one per cell: where cells are packed more densely than average the nearest cells are weighted almost equally, and where they are sparser the closest ones dominate. A numeric value is an absolute distance in coordinate units. (Changed from a fixed 100 to 'adaptive' in v0.10.0; pass sigma=100 to reproduce pre-0.10 results, which assumed roughly-micrometre coordinates.) |
 | `remove_lowly_expressed` | bool, optional | Deprecated; has no effect, and never had in any release: runLARIS ranks every LR pair it is given. Passing it, with any value, raises a FutureWarning; it will be removed in a future version. The expression filter that acts is the per-cell-type detection gate, `remove_lowly_expressed_celltype` / `expressed_pct_celltype` / `min_cells_celltype`. |
 | `expressed_pct` | float, optional | Deprecated; has no effect, see `remove_lowly_expressed`. To change the per-cell-type detection threshold, use `expressed_pct_celltype`. |
-| `n_cells_expressed_threshold` | int or float, default=100 | Minimum number of cells expressing an LR pair for it to be ranked. Pairs below this threshold receive a penalty in ranking. A value >= 1 is an absolute cell count; a float in (0, 1) is interpreted as a fraction of the total number of cells (e.g. 0.001 = 0.1% of cells), which scales better across platforms with very different cell/bin counts (e.g. 8 um Visium HD bins). The penalty affects the ranking only. The cell-type interaction score always uses the pair's actual spatial specificity (v0.15.0; earlier versions also fed the penalised ranking value into the score, which zeroed every pair below the threshold). |
-| `n_top_lr` | int, default=4000 | Number of top-ranked spatially-specific LR pairs to return. With `background=` and `calculate_pvalues=True` every LR pair is still *tested*: the cell-type analysis and the FDR run over all pairs, and only the returned tables are restricted to the top `n_top_lr`. Selecting pairs by their own spatial specificity before testing would bias the p-values (the selection would be on the outcome), so `n_top_lr` only limits what is reported. |
+| `n_cells_expressed_threshold` | int or float, default=100 | Minimum number of cells expressing an LR pair for it to be ranked. Pairs below this threshold receive a penalty in ranking. A value >= 1 is an absolute cell count; a float in (0, 1) is interpreted as a fraction of the total number of cells (e.g. 0.001 = 0.1% of cells), which scales better across platforms with very different cell/bin counts (e.g. 8 um Visium HD bins). The cutoff is then the smallest number of cells c with c / n_cells >= the fraction, compared in double precision (v0.17.0), and is recorded in `.attrs['laris_label_free_order']`. The penalty affects the ranking only. The cell-type interaction score always uses the pair's actual spatial specificity (v0.15.0; earlier versions also fed the penalised ranking value into the score, which zeroed every pair below the threshold). |
+| `n_top_lr` | int, default=4000 | Number of top-ranked LR pairs of the first table to return (ranked by `score`; see Returns). An integer of at least 1; other values raise `ValueError` (v0.17.0). With `calculate_pvalues=True` (the default test and `test='matched-gene'`) every LR pair is still *tested*: the cell-type analysis and the FDR run over all pairs, and only the returned tables are restricted to the top `n_top_lr`. Selecting pairs by their own spatial specificity before testing would bias the p-values (the selection would be on the outcome), so `n_top_lr` only limits what is reported. With `calculate_pvalues=False` only the returned pairs are scored by cell type, and the score's normalisations use those pairs (the score is relative to the pair set); pass an `n_top_lr` of at least the number of pairs to score them all. |
 | `by_celltype` | bool, default=True | Whether to compute cell type-specific interaction scores. If False, only returns spatial specificity results (much faster). If True, `data` must be provided. The Other Parameters configure this cell-type analysis and its P values; they are used only when `by_celltype=True`. |
 
 **Other Parameters**
@@ -576,10 +751,10 @@ This is the main analytical function of the LARIS package, providing:
 | `number_nearest_neighbors` | int, default=20 | Number of spatial neighbors for cell type co-localization analysis. (Changed from 10 to 20 in v0.10.0 for consistency with n_nearest_neighbors; pass number_nearest_neighbors=10 to reproduce pre-0.10 results.) |
 | `mu_celltype` | float, default=100 | Regularization parameter for COSG cell type specificity calculation. Higher values more strongly penalize broadly expressed genes. This is COSG's lambda-style regularizer and is unrelated to `mu` (the null-subtraction strength in the spatial specificity step). |
 | `sigma_celltype` | float or 'adaptive', default='adaptive' | Kernel bandwidth for the cell-type co-localization spatial graph, with the same semantics as `sigma`. 'adaptive' reproduces the pre-0.10 behaviour of this step. |
-| `expressed_pct_celltype` | float, default=0.1 | Detection gate of the cell type analysis: a gene's specificity in a cell type is set to 0 when fewer than `max(ceil(expressed_pct_celltype * n), min_cells_celltype)` of the type's n cells express it, so every interaction that needs it there scores 0. Must be in [0, 1]. |
+| `expressed_pct_celltype` | float, default=0.1 | Detection gate of the cell type analysis: a gene's specificity in a cell type is set to 0 when fewer than `max(ceil(expressed_pct_celltype * n), min_cells_celltype)` of the type's n cells express it, so every interaction that needs it there scores 0. Must be in [0, 1].<br><br>The gate is part of what LARIS calls an interaction: a cell type counts as a sender (receiver) of a pair only when at least this share of its cells carries the ligand (receptor). It is a definition, not a filter for noise, and results should be reported with it. The share of cells in which a gene is detected falls with sequencing depth, so the same threshold removes more interactions on shallower data; when datasets of different depth are compared, lower it or compare at matched depth. Every row reports `sender_fraction` and `receiver_fraction`, so which interactions another threshold would keep can be read from one run with `remove_lowly_expressed_celltype=False` (their scores are the same up to the run-wide `rescale` factor; P values need a run of their own). |
 | `remove_lowly_expressed_celltype` | bool, default=True | Whether to apply the detection gate. The gate acts after cell type specificity is normalised (since v0.16.2), so it only removes interactions: changing `expressed_pct_celltype` or `min_cells_celltype` never rescales an interaction that passes both settings (up to the run-wide `rescale` factor). Up to v0.16.1 the gate was applied inside COSG before normalisation, so the threshold also changed the scale of every gene that passed it. False scores every gene in every cell type; results are then identical to v0.16.1. |
 | `mask_threshold` | float, optional | Deprecated; has no effect, and never had in any release. Passing it raises a FutureWarning; it will be removed in a future version. |
-| `calculate_pvalues` | bool, default=True | Whether to perform permutation testing for statistical significance. Set to False for faster exploratory analysis. |
+| `calculate_pvalues` | bool, default=True | Whether to compute P values for the cell type-specific table (see `test`). Set to False for scores only, which is faster. |
 | `layer_celltype` | None, optional | Must be None. Up to v0.16.1 a layer name was accepted but ignored: cell type specificity always used the expression in `.X`. A layer name now raises a ValueError instead of being ignored silently; put the expression you want in `.X`. |
 | `n_neighbors_permutation` | int, default=30 | Number of similar interactions to use as background controls for permutation testing. These are selected based on similarity of diffused score profiles. |
 | `n_permutations` | int, default=1000 | **Legacy path only, and ignored when `background=` is given.**<br><br>Without a background, p-values come from sampling `n_permutations` draws from a resampled-pair null, and the floor is `1/(n_permutations+1)`.<br><br>With a background the null is *enumerated exactly* - every one of the `n_matched_genes ** 2` pseudo-pairs is scored and the p-value is the exact tail `(exceed + 1) / (support + 1)`. There is no sampling, no seed and nothing for this parameter to do: the floor is `1/(n_matched_genes ** 2 + 1)` and `n_matched_genes` is the only knob that moves it. Passing this parameter together with `background=` raises a `FutureWarning`. |
@@ -587,16 +762,22 @@ This is the main analytical function of the LARIS package, providing:
 | `prefilter_fdr` | bool, default=True | **Legacy (no-background) path only.** With `background=` the interactions that Benjamini-Hochberg covers are fixed by the null (see `min_null_support`) and this parameter is ignored.<br><br>In the legacy path, True restricts BH to rows whose score exceeds `prefilter_threshold`. Restricting the tested rows by the observed score is only valid with a p-value that conditions on the same event, so the legacy path then uses the conditional p-value (`use_conditional_pvalue`). |
 | `prefilter_threshold` | float, default=0.0 | Minimum interaction score for FDR testing in the legacy path (if prefilter_fdr=True). Ignored with `background=`. |
 | `score_threshold` | float, default=1e-6 | Scores below this are set to exactly 0.0. With `background=` the same rule is applied to every pseudo-pair, so a pseudo-pair counts as non-zero (`null_support`) under exactly the condition an observed score does. |
-| `spatial_weight` | float, default=3.0 | Exponent applied to the (non-negative-clamped) spatial specificity score before it multiplies the cell-type interaction score: `interaction_score *= max(delta, 0) ** spatial_weight`. **Despite the name this is a power, not a multiplicative weight** - raising it changes the score non-linearly.<br>• 0: Ignore spatial specificity entirely<br>• 1: Linear influence<br>• >1: Stronger emphasis on spatially specific LR pairs (the default 3 is the generally recommended setting and matches the tutorial); increase it further to sharpen the ranking toward pairs with strong spatial structure, decrease toward 1 when spatial specificity estimates are noisy (e.g. very sparse data)<br>• <1: Weaker emphasis Negative spatial specificity scores are clamped to 0 before powering (v0.10.0): a pair whose spatial pattern is indistinguishable from or weaker than the random background contributes no interaction score, instead of producing NaN (fractional weights) or a sign flip (even weights). (Changed from 1.0 to 3.0 in v0.10.0; pass spatial_weight=1.0 to reproduce pre-0.10 results.) |
+| `spatial_weight` | float, default=0.0 | Exponent of the LR pair's label-free spatial specificity (`score` of the first table) in the cell-type interaction score: `interaction_score *= max(delta, 0) ** spatial_weight`. It is a power, not a multiplicative weight.<br>• 0 (the default since v0.17.0): the term is not part of the score. It has one value per LR pair, the same for every pair of cell types, so within a sender-receiver pair it only re-orders LR pairs by a property that is not about those two cell types; it is high for any compact group of cells whatever its size, it is non-zero for a pair expressed in every cell, and it changes when cells are added anywhere in the tissue. The co-localization term already measures whether the pair sits where the two cell types meet.<br>• 3: the score of v0.10 to v0.16.2 (together with `abundance_weight=1` and `min_contact_cells=0`).<br>• other values: 1 is a linear influence, larger values put more weight on the term. Negative spatial specificity scores are clamped to 0 before powering (v0.10.0): a pair whose spatial pattern is indistinguishable from or weaker than the random background contributes no interaction score, instead of producing NaN (fractional weights) or a sign flip (even weights). (Changed from 1.0 to 3.0 in v0.10.0 and from 3.0 to 0.0 in v0.17.0; pass spatial_weight=1.0 to reproduce pre-0.10 results.) |
 | `use_conditional_pvalue` | bool or None, default=None | **Legacy (no-background) path only.** When True:<br>• Interactions with score=0 get p-value=1.0<br>• Non-zero scores are compared only to non-zero background scores None (default) uses the conditional p-value exactly when `prefilter_fdr=True`, which is the combination that keeps the FDR valid: a test restricted to non-zero scores needs a p-value that conditions on the score being non-zero. Passing False together with `prefilter_fdr=True` warns and uses the conditional p-value. |
-| `rescale` | bool, default=True | Rescale interaction scores so that the mean of the top-100 scores is 0.1. The applied factor is dataset-dependent and is recorded in `lr_adata.uns['laris_scale_factor']` and `celltype_results.attrs['laris_scale_factor']` (1.0 when rescale=False), so separate runs can be put back on a common scale by dividing scores by their respective factors. Because the factor varies between runs (and with subsampling), never compare or subtract rescaled `interaction_score` values across runs directly.<br><br>More generally, `interaction_score` is relative to the set of LR pairs in a run. Three steps use that set: the co-localization factor of each sender-receiver pair is normalised over the run's LR pairs; with `specificity_reference='lr'` cell type specificity is normalised over the run's ligand and receptor genes; and the rescaling uses the run's top scores. Adding or removing pairs therefore changes the scores of the pairs that stay, whatever `rescale` and `specificity_reference` are set to. Compare scores within one run; across runs or conditions use `compareLARIS`. |
+| `rescale` | bool, default=True | Rescale the product of the ligand and receptor specificities so that the mean of its 100 largest values (all values when there are fewer) is 0.1, before the co-localization factor multiplies it; the final `interaction_score` therefore does not have a top-100 mean of 0.1 in general (0.120 on the tonsil of the paper's Figure 3). Values below `score_threshold` are then set to 0. The applied factor is dataset-dependent and is recorded in `lr_adata.uns['laris_scale_factor']` and `celltype_results.attrs['laris_scale_factor']` (1.0 when rescale=False), so separate runs can be put back on a common scale by dividing scores by their respective factors. Because the factor varies between runs (and with subsampling), never compare or subtract rescaled `interaction_score` values across runs directly.<br><br>More generally, `interaction_score` is relative to the set of LR pairs in a run. Three steps use that set: the co-localization factor of each sender-receiver pair is normalised over the run's LR pairs; with `specificity_reference='lr'` cell type specificity is normalised over the run's ligand and receptor genes; and the rescaling uses the run's top scores. Adding or removing pairs therefore changes the scores of the pairs that stay, whatever `rescale` and `specificity_reference` are set to. Compare scores within one run; across runs or conditions use `compareLARIS`. |
 | `cosg_backend` | {'auto', 'memory', 'stream'}, default='auto' | How to compute cell type specificity. 'stream' reads the expression in chunks from a cytome via `cosg.run_cosg_cytome`, so no cells x LR-genes AnnData is built; 'memory' materialises the ligand/receptor gene subset. 'auto' streams for cytome sources and uses memory otherwise, so AnnData workflows are unaffected. The two agree to float32 precision. |
 | `specificity_reference` | {'lr', 'all'}, default='lr' | Which genes set the scale when cell type specificity is normalised. `cosg.iqrLogNormalize` divides each cell type's scores by that cell type's `q0.95 - q0.75` spread over the genes it is given, so the reference set matters. 'lr' uses the ligand/receptor genes, which makes results independent of whatever *other* genes are in the object - subsetting to highly variable genes changes nothing. 'all' uses every gene, which instead makes this term independent of which LR database you look up (the co-localization factor and the rescaling still depend on the pairs in the run; see `rescale`). Gene rankings within a cell type are identical either way (the transform is monotone); what changes is the relative scale between cell types, and therefore the ranking of sender-receiver pairs. 'lr' is the default and matches the published results; prefer 'all' when very few database genes are present, as on targeted panels, where the spread over a handful of LR genes is unstable (a warning fires below 100). |
 | `section_key` | str, optional | Column in `.obs` identifying which tissue section each cell belongs to. Several sections tiled into one coordinate system otherwise share a spatial k-NN, so cells near a tile edge acquire neighbours from the adjacent section. With `section_key` every neighbour graph in the pipeline - the spatial specificity step, its randomised background, and the cell-type co-localization step - is built independently within each section (GitHub issue #8). Pass the same column to `prepareLRInteraction`. |
-| `background` | LRBackground, 'auto', 'legacy' or None, default=None | Which null the cell-type P values use.<br><br>• An `LRBackground` from `prepareLRBackground`, built on the same cells and graph settings: with `calculate_pvalues=True` every LR pair gets an exact P value against its expression-matched null (the factorized matched-gene test, the one the tutorials and the manuscript describe): `p_value`, `p_value_fdr` and the diagnostic columns described under Returns. Its diffusion and spatial-specificity graphs must be the ones the LR scores and this call use; a mismatch raises before any work. Build it once and reuse it across calls: it does not depend on `groupby`, `mu` or `spatial_weight`.<br>• `'auto'`: runLARIS builds that background itself, with the LR pairs of `lr_data`, the graph settings recorded on it and the defaults of `prepareLRBackground`. Convenient for a single call; it is rebuilt every time, which costs far more time and memory than the rest of runLARIS. Needs `data`. (Added after v0.15.0.)<br>• `None` (the default) or `'legacy'`: the older test, which samples comparison pairs. `None` warns that this is not the documented test; `'legacy'` chooses it without the warning. A future major version will make `'auto'` the default.<br><br>The null that was used is recorded in `celltype_results.attrs['laris_null']`: 'matched-gene', 'legacy', or 'none' when no P values were computed. |
-| `min_null_support` | int or 'auto', default='auto' | With `background=`: within each sender-receiver pair, Benjamini-Hochberg covers every LR pair whose matched-gene null has at least `max(1, min_null_support)` non-zero pseudo-pairs (`null_support`). Rows below that get p-value 1.0 and are not tested. 'auto' (v0.15.0) is 2 x `n_matched_genes` of the background (400 at k = 200): below that, the non-zero part of the null can come from a single matched gene's row or column of the k x k cross, and a tiny score beats an otherwise all-zero null - the test would measure whether the pair clears the 10% detection gate, not its strength. Pass 0 to test every row with a non-zero null.<br><br>The p-value is the exact tail `(exceed + 1) / (n_valid + 1)` over all valid pseudo-pairs, zeros included. That is a valid p-value only if the set of tested rows is not chosen by the observed score, so that set is defined by the null alone: a row whose null is identically zero cannot reach significance and is left out, every other row is in, whatever its own score (v0.15.0; earlier versions tested only the rows with a positive score, which inflated the FDR). `min_null_support` is a property of the null, fixed in advance, so any value keeps the FDR valid. |
+| `background` | LRBackground, 'auto', 'legacy' or None, default='auto' | The background of the matched-gene test of v0.15 and v0.16. The default test (see `test`) does not use one.<br><br>• An `LRBackground` from `prepareLRBackground`, built on the same cells and graph settings: runLARIS then runs the matched-gene test (`test='auto'` reads a background object as a request for it), so a script written for v0.15 or v0.16 keeps its test. Every LR pair gets an exact P value against its expression-matched pseudo-pairs: `p_value`, `p_value_fdr` and the diagnostic columns described under Returns. Its diffusion and spatial-specificity graphs must be the ones the LR scores and this call use; a mismatch raises before any work.<br>• `'auto'` (the default): nothing is built for the default test. With `test='matched-gene'` runLARIS builds the background itself on every call, which costs far more time and memory than the rest of runLARIS.<br>• `'legacy'` or `None`: with `test='auto'`, the sampled test of v0.14 and earlier. `None` warns that this is not the documented test; `'legacy'` chooses it without the warning. (Up to v0.16.2 `None` was the default.) |
+| `min_null_support` | int or 'auto', default='auto' | With `test='matched-gene'` only: within each sender-receiver pair, Benjamini-Hochberg covers every LR pair whose matched-gene null has at least `max(1, min_null_support)` non-zero pseudo-pairs (`null_support`). Rows below that get p-value 1.0 and are not tested. 'auto' (v0.15.0) is 2 x `n_matched_genes` of the background (400 at k = 200): below that, the non-zero part of the null can come from a single matched gene's row or column of the k x k cross, and a tiny score beats an otherwise all-zero null - the test would measure whether the pair clears the 10% detection gate, not its strength. Pass 0 to test every row with a non-zero null.<br><br>The p-value is the exact tail `(exceed + 1) / (n_valid + 1)` over all valid pseudo-pairs, zeros included. That is a valid p-value only if the set of tested rows is not chosen by the observed score, so that set is defined by the null alone: a row whose null is identically zero cannot reach significance and is left out, every other row is in, whatever its own score (v0.15.0; earlier versions tested only the rows with a positive score, which inflated the FDR). `min_null_support` is a property of the null, fixed in advance, so any value keeps the FDR valid. |
 | `sort_by` | {'interaction_score', 'p_value'}, default='interaction_score' | Order of the cell-type results. 'interaction_score' ranks by the score, descending, as in earlier versions. 'p_value' ranks by the p-value, ascending, ties by the score, so the head of the table is the strongest evidence; it needs `calculate_pvalues=True`. The order changes no value. |
-| `min_cells_celltype` | int, default=3 | Minimum number of expressing cells of the detection gate, whatever `expressed_pct_celltype` is (COSG's `expressed_min_num_cells_in_target_group`; up to v0.16.1 fixed at 3). 0 leaves only the percentage. Last in the signature (added in v0.16.2), so no earlier positional argument moved. |
+| `min_cells_celltype` | int, default=3 | Minimum number of expressing cells of the detection gate, whatever `expressed_pct_celltype` is (COSG's `expressed_min_num_cells_in_target_group`; up to v0.16.1 fixed at 3). 0 leaves only the percentage. (Added in v0.16.2 after every earlier argument, so no positional argument moved.) |
+| `abundance_weight` | float, default=0.0 | Exponent of the abundance term in the cell-type interaction score: the share of the sender's cells with a non-zero LR score times the same share of the receiver's cells, to this power.<br>• 0 (the default since v0.17.0): the term is not part of the score. The share counts a cell that carries either gene, so it is not specific to the sender or the receiver; it grows as the partner gene becomes more widespread; and how often a gene is detected already enters cell type specificity and the detection gate. The shares of expressing cells are reported instead, as `sender_fraction` and `receiver_fraction`.<br>• 1: the score of v0.16.2 and earlier (with `spatial_weight=3` and `min_contact_cells=0`). Must be >= 0. The matched-gene test scores its pseudo-pairs with the same exponents as the observed pair. (Added in v0.17.0.) |
+| `min_contact_cells` | int, default=3 | Direct-contact rule. A pair of cell types with fewer than this many cells in direct contact on the co-localization graph (`number_nearest_neighbors` nearest cells, the cell itself left out) gets no co-localization field: every interaction between the two cell types scores 0 and, with P values, gets `p_value` 1. The count, reported as `n_contact_cells`, is for two different cell types the cells of the first with a neighbour of the second plus the cells of the second with a neighbour of the first, and for a cell type with itself the cells that have a neighbour of their own type.<br><br>Why: the co-localization field of two cell types is the product of their neighbourhood compositions over all cells, so cells of a third type lying between two cell types that never touch give that pair a small field of its own, which the per-pair normalisation then scales up. Without the rule such pairs supplied most of the highly ranked interactions between cell types that are not neighbours.<br><br>A cell type whose cells are too scattered for three of them to have a neighbour of their own type gets no interactions with itself. The rule is separate from `min_cells_celltype`: raising the expression minimum on shallow data does not remove pairs of cell types. 0 switches the rule off (the behaviour up to v0.16.2). (Added in v0.17.0.) |
+| `counts_layer` | str, optional | Layer of `data` with raw counts, for the label-free association columns only (`spatial_association=True`; see `spatialAssociation`). When None the association is computed from `data.X`, whose content is read from its values (counts, or log1p of depth-normalised counts). Needs an AnnData. (Added in v0.17.0.) |
+| `library_size` | str or array, optional | Sequencing depth of each cell for the label-free association columns (`spatial_association=True`): a column of the cell metadata (for example 'total_counts') or one value per cell. With normalised values and no counts, the depth cannot be read from the data; this argument then gives the depth-adjusted column. (Added in v0.17.0.) |
+| `spatial_association` | bool, default=False | Add the label-free association of `spatialAssociation` to the first table as descriptive columns (needs the expression data as an AnnData; not computed with the streaming COSG backend). It never changes the order of the table or anything in the cell-type analysis. Off by default; the function itself is available as `laris.tl.spatialAssociation`. (Added in v0.17.0.) |
+| `test` | {'auto', 'weaker-partner', 'matched-gene', 'legacy'}, default='auto' | Which test the P values of the cell type-specific table come from. (Added in v0.17.0.)<br><br>• `'weaker-partner'`: for a row (ligand L from sender A, receptor R on receiver B), L is ranked by its specificity to A and R by its specificity to B, each among the genes of the same data that match it in detection, mean and variance (2% of the genes detected in at least 3 cells, at least 20). The statistic is the larger of the two ranks, the weaker partner's, and the P value is its square: an upper bound on the chance that two matched genes drawn independently both rank at least that high (the bound is not tight when ranks are tied or a matched set is short, which makes the test more cautious). Benjamini-Hochberg runs within each sender-receiver pair over the rows whose matched genes are detected often enough (`support` at least 0.01); only pairs of cell types with at least 3 cells in direct contact are tested; a row with score 0 gets P value 1.<br><br>How to read a call (adjusted P value below 0.05): the pair is more specific to its two cell types than random pairs of expression-matched genes. In a called row of two different genes both ranks are small: with r calls among the m rows of the family (`family_calls` and `family_size`), each is below sqrt(0.05 r / m). A call does not say:<br><br>• that each partner on its own is more specific than its matched genes. The P value is valid when neither partner is special. Beside a strongly specific partner, an ordinary gene only needs a rank below the square root of the cut-off, so it is called more easily. `ligand_rank` and `receptor_rank` show the weaker partner. Keeping the rows in which both are below a level of your choice describes those rows; it is not a second test and gives no error rate;<br>• that the two proteins bind: the pairing comes from the database;<br>• that the two genes lie closer in space than their cell types explain. Positions enter only through the contact rule and through the score, which must be above 0; a signal that sits within one cell type is not seen;<br>• anything about the tissue as a whole. The adjustment is within one sender-receiver pair. In data without signal a few percent of the tested sender-receiver pairs still hold a call (1.7% to 4.1% on average in the test's checks, up to 11% in one tissue), so a tissue with many pairs usually has some. One adjustment over all tested rows of a tissue is another, much stricter analysis: on a tonsil with 328 calls it leaves none, because no P value can be smaller than 1 / (k + 1) squared.<br><br>For a pair of one gene with itself the P value is not squared: within one cell type it is the gene's rank; between two cell types it is the share of its matched genes, itself included, whose weaker side ranks at least as high as the gene's own weaker side. Such a row can be called with two middling ranks when no matched gene is high in both cell types, so the statement about both ranks above does not apply to it.<br><br>These settings are fixed: they are the ones the test was confirmed with on tissues it had not seen, and no argument of runLARIS changes them. When the score is computed with other settings (`number_nearest_neighbors`, `sigma_celltype`, `min_contact_cells`, `mu_celltype` or the detection gate), the test still uses its own and a warning says so. It reads the whole expression matrix: a cytome is read into memory for it, and `cosg_backend='stream'` raises an error. Non-finite values raise an error.<br>• `'matched-gene'`: the test of v0.15 and v0.16 (every LR pair against pairs of expression-matched genes scored in the same way). Uses `background`.<br>• `'legacy'`: the sampled test of v0.14 and earlier. Its random draws are assigned to rows by their position after a sort by score, so its P values can change when tied rows are reordered, for example by another `n_cells_expressed_threshold`. The other tests do not sample.<br>• `'auto'`: `'weaker-partner'`, unless the call asks for an earlier test through `background` (an `LRBackground` object gives `'matched-gene'`; `'legacy'` or `None` gives `'legacy'`).<br><br>The test that ran is recorded in `celltype_results.attrs['laris_null']`: 'weaker-partner', 'matched-gene', 'legacy', or 'none' when no P values were computed. With the default test, `celltype_results.attrs['laris_test']` holds its report (number of reference genes, matched genes per gene, rows in a family, calls, warnings, the score's settings and those that differ from the test's, and how many tested sender-receiver pairs are too large for one row to be called alone). `attrs` are not written by `to_csv`: keep the test's name with a saved table. The columns `test_status` and `in_family` exist only for the weaker-partner test. |
 | `lr_adata`, `adata` | deprecated | Former names of `lr_data` and `data`. |
 
 **Returns**
@@ -604,19 +785,46 @@ This is the main analytical function of the LARIS package, providing:
 - **pd.DataFrame or Tuple[pd.DataFrame, pd.DataFrame]**
 
   If `by_celltype=False`:
-      Single DataFrame with spatial specificity results:
+      Single DataFrame with the label-free results:
 
   ```text
   Columns:
   - 'ligand': Ligand gene name
-  - 'receptor': Receptor gene name  
-  - 'score': LARIS spatial specificity score
-  - 'Rank': Rank (0 = highest scoring)
+  - 'receptor': Receptor gene name
+  - 'score': spatial specificity of the pair's map (the label-free
+    score of v0.16.2 and earlier)
+  - 'n_cells_expressed': cells with a non-zero LR score, the extent
+    of the pair's map
+  - 'spatial_association', 'spatial_association_z',
+    'spatial_association_depth_adjusted', 'n_cells_ligand',
+    'n_cells_receptor': only with ``spatial_association=True``.
+    The label-free association of the ligand with the receptor,
+    as returned by :func:`spatialAssociation` (v0.17.0). It
+    detects a ligand and a receptor that share a territory; a
+    pair expressed in two adjacent compartments that do not
+    overlap scores low or negative, and the cell-type analysis is
+    the tool for those. NaN, with a warning, when the expression
+    data of all genes are not in memory here: ``data`` not given,
+    a cytome file that this run does not load, or a cytome read
+    for the LR genes only, even with ``library_size`` (pass the
+    expression data as an AnnData with all genes). These columns
+    never rank the table.
+  - 'Rank': Rank (0 = first)
 
   Index: LR pair names ("ligand::receptor")
   Sorted stably with pairs meeting ``n_cells_expressed_threshold``
   first, then by ``score`` (descending) within each tier, breaking
-  exact ties by LR pair name (ascending).
+  exact ties by LR pair name (ascending), as up to v0.16.2,
+  whether or not the expression data are given.
+  The order is deterministic for a fixed input and fixed
+  floating-point arithmetic; scores that differ only in their last
+  digits (float32 against float64 input, or sections given in
+  another order) can swap places.
+  ``.attrs['laris_label_free_order']`` records the sort key,
+  ``mu`` and the cell cutoff of the first tier;
+  ``.attrs['laris_spatial_association']`` records the input used
+  for the association and its noise level (None when it was not
+  computed).
   ```
 
   If `by_celltype=True`:
@@ -633,26 +841,101 @@ This is the main analytical function of the LARIS package, providing:
     - 'ligand': Ligand gene name
     - 'receptor': Receptor gene name
     - 'interaction_name': "ligand::receptor"
-    - 'interaction_score': Integrated LARIS score. It is
-      relative to the LR pairs of the run (see ``rescale``):
-      compare scores within one run only.
-    - 'p_value': P value (if calculate_pvalues=True). With
-      ``background=``, the exact tail of the row's score among
-      its expression-matched pseudo-pairs in the same
-      sender-receiver pair.
-    - 'p_value_fdr': Benjamini-Hochberg FDR within each
-      sender-receiver pair (if calculate_pvalues=True). With
-      ``background=``, a row with ``p_value_fdr < 0.05`` is an
-      interaction whose score exceeds that of expression-matched
-      gene pairs in the same sender-receiver context, at an FDR
-      of 5% within that context. Pairs of the two cell types'
-      marker genes are part of that null, so a call certifies
-      specificity beyond cell-type identity; it does not test
-      whether the two proteins bind (the pairing comes from the
-      database).
-    - 'nlog10_p_value_fdr': -log10(FDR) for visualization
+    - 'interaction_score': the LARIS score: cell type
+      specificity of the ligand in the sender and of the receptor
+      in the receiver, times the co-localization of the pair's
+      map with the two cell types' neighbourhoods (see
+      ``spatial_weight`` and ``abundance_weight`` for the two
+      further terms of v0.16.2 and earlier). It is relative to
+      the LR pairs of the run (see ``rescale``): compare scores
+      within one run only.
+    - 'n_sender_expressing', 'n_receiver_expressing': cells of
+      the sender type in which the ligand is detected, and cells
+      of the receiver type in which the receptor is detected.
+      'sender_fraction', 'receiver_fraction': the same as shares
+      of the cell type. They are what the detection gate counts,
+      and they do not enter the score: sort or filter by them to
+      weigh how widely a cell type expresses a gene. (v0.17.0)
+    - 'n_contact_cells': cells of the two cell types in direct
+      contact (see ``min_contact_cells``). (v0.17.0)
+    - 'same_cell_type': True for an interaction of a cell type
+      with itself. A cell type is always its own neighbour, so
+      the co-localization term says less for these rows; in a
+      tissue where cell types sit in their own territories they
+      take a large share of the top of the table.
+      'rank_in_class': the row's rank by ``interaction_score``
+      among the returned rows of its own kind (between two cell
+      types, or within one), 1 = highest. Use
+      ``res[~res.same_cell_type]`` to list interactions between
+      cell types only. (v0.17.0)
+    - 'p_value': P value (if calculate_pvalues=True). With the
+      default test: the square of the larger of the two
+      partners' ranks (``ligand_rank``, ``receptor_rank``),
+      an upper bound on the chance that two matched genes drawn
+      independently both rank at least as high as the weaker
+      partner (a pair of one gene with itself: see ``test``).
+      It is 1 when the row's score is 0, and for a row the test
+      does not cover (the two cell types are not in direct
+      contact, or a gene is not among the reference genes). A
+      row outside the family (``in_family`` False) is not part
+      of the test, even when the P value it shows is small:
+      read ``test_status``.
+    - 'p_value_fdr': the P value adjusted by Benjamini-Hochberg
+      within each sender-receiver pair, over the rows of the
+      pair's family (``in_family``); NaN for a row outside it.
+      The calls are
+      ``res[res.in_family & (res.p_value_fdr < 0.05)]``. A call
+      says that the pair is more specific to its two cell types
+      than random pairs of expression-matched genes. It does
+      not say that each partner on its own is, that the two
+      proteins bind, or that the two genes lie closer in space
+      than their cell types explain; and the adjustment is
+      within one sender-receiver pair, not across the tissue.
+      ``test`` explains each of these limits.
+    - 'nlog10_p_value_fdr': -log10 of 'p_value_fdr', for
+      visualization
+    - 'ligand_rank', 'receptor_rank': the share of the gene's
+      matched genes, itself included, that are at least as
+      specific to the cell type as the gene is; small means
+      more specific than its matches. The larger of the two
+      belongs to the weaker partner, which decides the P value.
+      (default test; v0.17.0)
+    - 'support': the share of the ligand's matched genes that
+      pass the detection gate in the sender, times the share of
+      the receptor's matched genes that pass it in the receiver
+      (for a pair of one gene with itself: the share that pass
+      it in both). 'in_family': True when the row is tested,
+      that is when ``support`` is at least 0.01. (default test;
+      v0.17.0)
+    - 'test_status': why the row has the P value it has
+      (default test; v0.17.0). 'tested': in the family, score
+      above 0. 'score_zero': in the family, but the score is 0,
+      so the P value is 1; the row still counts in the family.
+      'low_support': the cell types are in contact, but
+      ``support`` is below 0.01; not tested, the P value is
+      shown without an adjusted one. 'no_contact': the two cell
+      types have fewer than 3 cells in direct contact; not
+      tested, P value 1. 'no_reference': a gene is not among
+      the reference genes (detected in fewer than 3 cells, or a
+      control feature); not tested, P value 1.
+    - 'family_size', 'family_calls': for a tested row, the
+      number of rows in its family (the tested rows of its
+      sender-receiver pair) and the number of calls among them;
+      empty for a row outside the family. The adjustment is
+      made within this family and nowhere else, so every count
+      of calls is a count within sender-receiver pairs. Both
+      are computed on all LR pairs, before the table is cut to
+      ``n_top_lr``. (default test; v0.17.0)
+    - 'pair_breadth' (default test): the share of the
+      sender-receiver pairs in direct contact in which this LR
+      pair is called. Every such pair counts in the
+      denominator, also those in which this LR pair was not in
+      the family.
 
-    With ``background=``, these diagnostic columns are added:
+    With ``test='matched-gene'``, ``p_value`` is the exact tail
+    of the row's score among its expression-matched pseudo-pairs
+    in the same sender-receiver pair, a row outside the test has
+    ``p_value_fdr`` 1, and these diagnostic columns are added:
 
     - 'null_support': how many of the row's pseudo-pairs scored
       above zero. This is the null's *effective* resolution: a
@@ -687,8 +970,9 @@ This is the main analytical function of the LARIS package, providing:
       The pool augmentation in ``prepareLRBackground`` normally
       prevents this; values near 1 among called rows mean it was
       disabled or could not reach that gene.
-    - 'pair_breadth': the fraction of tested sender-receiver
-      combinations in which this pair is called at FDR < 0.05.
+    - 'pair_breadth': the fraction of the sender-receiver
+      combinations of the table in which this pair is called at
+      FDR < 0.05.
       Genuine cell-type-specific results are narrow (medians of
       1-2% measured across four datasets); a pair called across
       more than ~25% of the grid carries no cell-type
@@ -697,7 +981,9 @@ This is the main analytical function of the LARIS package, providing:
 
     Sorted by ``interaction_score`` (descending) by default; with
     ``sort_by='p_value'``, by ``p_value`` (ascending), ties by
-    ``interaction_score`` (descending).
+    ``interaction_score`` (descending). With the default test
+    the tested rows (``in_family``) then come first, so that a
+    row outside the test never leads the table.
   ```
 
 **Raises**
@@ -705,7 +991,16 @@ This is the main analytical function of the LARIS package, providing:
 - **ValueError**
 
   If by_celltype=True but adata is not provided, or if required data
-  is missing from adata or lr_adata.
+  is missing from adata or lr_adata. When the LR scores and the
+  expression data do not describe the same cells in the same order,
+  or differ in the cell type column, the coordinates or the sections
+  (they are combined row by row; the message says what differs and
+  how to mend it). When the LR scores were prepared with another
+  `section_key` than the one passed here. Also when the expression matrix
+  stores an entry more than once (a sparse matrix that is not in
+  canonical form: detections would be counted twice; call
+  `adata.X.sum_duplicates()`), and, with the default test, when it
+  has NaN or infinite values.
 
 - **ImportError**
 
@@ -736,23 +1031,22 @@ This is the main analytical function of the LARIS package, providing:
 **Example 2: Full analysis with cell type-specific scores**
 
 ```python
->>> # Full LARIS analysis with cell types and the matched-gene test
->>> bg = la.tl.prepareLRBackground(adata, lr_df)
+>>> # Full LARIS analysis with cell types and P values (the
+>>> # weaker-partner test; nothing has to be prepared for it).
 >>> laris_lr, celltype_results = la.tl.runLARIS(
 ...     lr_adata,
 ...     adata,
 ...     by_celltype=True,
-...     groupby='cell_type',
-...     calculate_pvalues=True,
-...     background=bg
+...     groupby='cell_type'
 ... )
 >>> 
->>> # Filter for significant interactions
->>> sig_results = celltype_results[
-...     celltype_results['p_value_fdr'] < 0.05
+>>> # The calls: tested rows with an adjusted P value below 0.05
+>>> calls = celltype_results[
+...     celltype_results['in_family']
+...     & (celltype_results['p_value_fdr'] < 0.05)
 ... ]
 >>> 
->>> print(f"Found {len(sig_results)} significant interactions")
+>>> print(f"{len(calls)} calls")
 ```
 
 **Example 3: Fast exploratory analysis (no p-values)**
@@ -781,15 +1075,137 @@ This is the main analytical function of the LARIS package, providing:
 ... )
 ```
 
-**Example 5: Emphasize spatial specificity**
+**Example 5: The interaction score of v0.16.2 and earlier**
 
 ```python
 >>> laris_lr, celltype_results = la.tl.runLARIS(
 ...     lr_adata,
 ...     adata,
 ...     by_celltype=True,
-...     spatial_weight=2.0  # Square the spatial scores
+...     spatial_weight=3.0,      # cubed spatial specificity of the LR pair
+...     abundance_weight=1.0,    # share of cells with a non-zero LR score
+...     min_contact_cells=0      # no direct-contact rule
 ... )
+```
+
+---
+
+<a id="tracelaris"></a>
+
+### `la.tl.traceLARIS`
+
+```python
+la.tl.traceLARIS(
+    lr_data,
+    data,
+    rows,
+    groupby='CellTypes',
+    use_rep_spatial='X_spatial',
+    number_nearest_neighbors=20,
+    sigma_celltype='adaptive',
+    section_key=None,
+    neighbours=False,
+)
+```
+
+Trace rows of the cell type-specific table back to the cells that supply their spatial evidence.
+
+For a row (ligand L from sender A, receptor R on receiver B), the spatial
+part of the LARIS score rests on the overlap between the LR map of
+`prepareLRInteraction` and the map of A-B neighbourhoods. That overlap
+is a sum over pairs of source cells, one supplying L and one supplying R.
+This function sorts the sum by who the two source cells are.
+
+It is a diagnostic for inspecting candidates and for figures. It changes
+neither the score nor the test, and its shares are not error rates: a
+rare cell type supplies a small share even when its expression is
+specific. Do not use a share as a weight, a filter with a fixed cut-off,
+or a second P value.
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `lr_data` | AnnData | The LR scores of `prepareLRInteraction` for the same cells. |
+| `data` | AnnData | The expression data the LR scores were computed from (same cells, same order, same labels and coordinates; checked). |
+| `rows` | pandas.DataFrame | The rows to trace: columns 'sender', 'receiver', 'ligand' and 'receptor' (for example the calls of `runLARIS`). |
+| `groupby` | str, default='CellTypes' | Column of the cell metadata with the cell types. |
+| `use_rep_spatial` | str, default='X_spatial' | Key of `.obsm` with the coordinates, as passed to `runLARIS`. |
+| `number_nearest_neighbors` | int, default=20 | Neighbours of the cell type step, as passed to `runLARIS`. |
+| `sigma_celltype` | float or 'adaptive', default='adaptive' | Kernel of the cell type step, as passed to `runLARIS`. |
+| `section_key` | str, optional | Column naming each cell's section, as passed to both steps. |
+| `neighbours` | bool, default=False | Also report how much of the named share runs through pairs of directly neighbouring cells, and how many such expressing pairs exist. Slower on large data. |
+
+**Returns**
+
+- **pandas.DataFrame**
+
+  One line per requested row, in the order given, with the four key
+  columns and:
+
+  - 'overlap': the overlap D of the LR map with the A-B profile (the
+    numerator of the score's spatial cosine). 0 means that the two
+    maps do not meet; the shares are then empty.
+  - 'named_share': the share of D supplied by L in a cell of the
+    sender type together with R in another cell of the receiver type.
+  - 'reverse_share': L in a receiver cell together with R in a sender
+    cell. Empty when sender and receiver are the same type.
+  - 'same_cell_share': L and R in one and the same cell, of any type
+    (for spots: in the same spot, which can hold several cells).
+  - 'other_share': everything else, that is at least one of the two
+    source cells belongs to a third cell type, or both belong to the
+    same one of the two named types.
+    The four shares add up to 1.
+  - 'n_effective_senders', 'n_effective_receivers': how many cells
+    of the sender type, and how many of the receiver type, carry the
+    named share, as (sum of weights) squared over the sum of squared
+    weights: k equal cells give k, one dominant cell gives a value
+    near 1. A measure of concentration, not a sample size.
+  - 'ligand_from_sender', 'receptor_from_receiver': the share of D in
+    which L comes from the sender type, and the share in which R comes
+    from the receiver type. Secondary columns: they include what one
+    and the same cell supplies, and a row can have two large values
+    here and a 'named_share' of 0 when the two never meet.
+  - 'top_ligand_source', 'top_receptor_source': the cell type that
+    supplies most of L, and of R, in D.
+  - 'remarks': structural remarks, separated by commas: 'no_overlap',
+    'no_named_support' (named share 0), 'reverse_larger',
+    'same_cell_larger', 'few_senders' / 'few_receivers' (fewer than 2
+    effective cells), 'same_gene' (ligand = receptor: the two
+    directions are equal by symmetry and are reported together as the
+    named share; the effective numbers remain those of the sender
+    type and of the receiver type).
+  - with `neighbours=True`: 'named_share_neighbours' (the part of
+    the named share that runs through pairs of directly neighbouring
+    cells) and 'n_expressing_neighbour_pairs', the number of pairs of
+    directly neighbouring cells made of a sender-type cell with L and
+    a receiver-type cell with R. Pairs are ordered (sender cell,
+    receiver cell): with one cell type on both sides, two cells that
+    each hold both genes count twice.
+
+**Notes**
+
+The spatial part of the LARIS score does not use cell types on the
+expression side: it asks whether L and R, from any cell, are high where
+A and B are neighbours; the direction A to B comes from the two genes'
+specificity. The trace shows how much of that evidence the named cells
+supply themselves.
+
+The kernels are rebuilt from the settings recorded in the LR object and
+the arguments above, and the rebuilt LR map is compared with the stored
+one before anything is reported.
+
+**See also:** `runLARIS`
+
+**Examples**
+
+```python
+>>> import laris as la
+>>> lr = la.tl.prepareLRInteraction(adata, lr_df)
+>>> _, res = la.tl.runLARIS(lr, adata, groupby='cell_type')
+>>> calls = res[res.in_family & (res.p_value_fdr < 0.05)]
+>>> trace = la.tl.traceLARIS(lr, adata, calls, groupby='cell_type')
+>>> trace[['sender', 'receiver', 'ligand', 'receptor', 'named_share']].head()
 ```
 
 ---
@@ -1211,7 +1627,7 @@ score `sign(log2fc_shrunk) * Phi^{-1}(1 - pvalue / 2)`.
 | `fdrMethod` | str, default='fdr_bh' | `statsmodels.stats.multitest.multipletests` correction method. |
 | `screen` | {'simes', 'lr'}, default='simes' | Screening P-value for `fdrScope='stagewise'`. |
 | `universe` | sequence of str, optional | Optional subset of `interaction_name` strings to restrict testing to. |
-| `returnEffectiveCounts` | bool, default=False | Attach effective-count diagnostics in `df.attrs['effective_counts']`. For `estimand='total'` (`U`), keys are `subjects`, `row_keys`, `N_raw`, `E_raw`, `E_adj`, `d`, `N_eff`, `E_eff`, and `passed_filter`. For `estimand='matched'` (`M`), keys are `subjects`, `strata`, `row_keys`, `N_eff`, `E_eff`, `M_hat`, `mu_bar`, `w_tilde`, `d_weighted`, `n_strata`, and `passed_filter`. |
+| `returnEffectiveCounts` | bool, default=False | Attach effective-count diagnostics in `df.attrs['effective_counts']`. For `estimand='total'` (`U`), keys are `subjects`, `row_keys`, `N_raw`, `E_raw`, `E_adj`, `d`, `N_eff`, `E_eff`, and `passed_filter`. For `estimand='matched'` (`M`), keys are `subjects`, `strata`, `row_keys`, `N_eff`, `E_eff`, `M_hat`, `mu_bar`, `w_tilde`, `d_weighted`, `n_strata`, and `passed_filter`. With `estimand='both'` the matched tables also carry `rate_accounting`: per row and subject, the total rate, the rate restricted to the cell pairs the matching keeps, the matched rate and the three parts of their difference (pairs dropped, change of weights, change of normalisation); `rateAccounting` tabulates it. Descriptive: no estimate, dispersion or P value reads it. |
 
 **Returns**
 
@@ -1387,6 +1803,80 @@ score `sign(log2fc_shrunk) * Phi^{-1}(1 - pvalue / 2)`.
 ...     covariates=['slide'],
 ...     estimand='total',
 ... )
+```
+
+---
+
+<a id="rateaccounting"></a>
+
+### `la.tl.rateAccounting`
+
+```python
+la.tl.rateAccounting(
+    matched_table,
+)
+```
+
+Tabulate why the total and the matched rate of each row differ, subject by subject.
+
+`compareLARISCounts` estimates a total rate `U` (all neighbouring
+cell pairs) and a matched rate `M` (pairs within shared neighbourhood
+strata, at common weights). The two can differ for three reasons, and a
+change of significance between them cannot tell which one mattered. This
+function returns the exact accounting of the difference for every row and
+subject. It is descriptive, on the rate scale: it does not decompose a
+fitted log fold change, a dispersion or a P value.
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `matched_table` | pandas.DataFrame | A matched table (LR level or triple level) of `compareLARISCounts(..., estimand='both', returnEffectiveCounts=True)`. |
+
+**Returns**
+
+- **pandas.DataFrame**
+
+  One line per row of the table and subject, with the row's key
+  columns, 'subject' and:
+
+  - 'total_rate': `U`, the subject's total rate.
+  - 'restricted_rate': `U*`, the rate over the cell pairs the
+    matched analysis keeps, with the total analysis' normalisation.
+  - 'matched_rate': `M`.
+  - 'support_term': `U - U*`, the part due to the pairs that the
+    matching drops (other strata, pairs across strata).
+  - 'weights_term': the part due to replacing the subject's own
+    exposure shares by the common weights.
+  - 'normalisation_term': the part due to the matched analysis'
+    normalisation factors.
+  - 'retained_exposure': the share of the row's raw exposure in this
+    subject that the kept strata hold.
+
+  `total_rate - matched_rate` equals the sum of the three terms.
+  Values are empty where the row has no kept stratum in the matched
+  analysis or no exposure in the subject.
+
+**Raises**
+
+- **ValueError**
+
+  If the table carries no accounting (it needs `estimand='both'`
+  and `returnEffectiveCounts=True`).
+
+**See also:** `compareLARISCounts`
+
+**Examples**
+
+```python
+>>> import laris as la
+>>> res = la.tl.compareLARISCounts(
+...     adata, lr_df, conditionKey='condition', referenceCondition='ctrl',
+...     sampleKey='sample', subjectKey='subject', groupby='cell_type',
+...     estimand='both', returnEffectiveCounts=True)
+>>> acct = la.tl.rateAccounting(res.matched[0])
+>>> acct.groupby('interaction_name')[['support_term', 'weights_term',
+...                                   'normalisation_term']].mean().head()
 ```
 
 ---
