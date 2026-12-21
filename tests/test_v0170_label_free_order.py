@@ -201,6 +201,7 @@ class TestBackends:
     def test_an_lr_cytome_gives_the_same_table(self, tissue, tmp_path):
         """LR scores written to a cytome file (the streaming path) give the same first table as the scores in
         memory: the same pairs in the same order, full and truncated, the same scores and the same record."""
+        pytest.importorskip("cytome")        # optional dependency, absent in CI (as in the file's other cytome tests)
         adata, lr, lr_adata = tissue
         path = str(tmp_path / "lr.cytome")
         _quiet(la.tl.prepareLRInteraction, adata, lr, number_nearest_neighbors=10,
