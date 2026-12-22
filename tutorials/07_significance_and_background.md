@@ -465,15 +465,21 @@ use the p-value to rank interactions *from your database* and assign
 them to pairs of cell types, and cite the database for the interaction
 itself.
 
-`la.tl.computeDecoyFDR` runs a rewired database in one call, but always
-with the matched-gene test and the background you pass, so use it with a
-target run made with the same background ([§8](#8-the-earlier-tests)),
-not with the default test. It drops the rewired pairs that exist in the
-database after the run, so they still enter the decoy's adjustments,
-where the code above drops them before. `la.tl.decoyReport` summarises a
-target and a decoy result that you supply. On this tonsil, at FDR <
-0.05, the matched-gene test calls 27 interactions with the real database
-and 17 with the rewired one of `computeDecoyFDR` (its default seed, 0).
+`la.tl.computeDecoyFDR` runs a rewired database in one call, with the
+test that produced the target table (recorded in
+`res.attrs['laris_null']`): the default test needs nothing more, and a
+target of the matched-gene test ([§8](#8-the-earlier-tests)) passes its
+background. Up to v0.17.0 it always ran the matched-gene test, whatever
+the target's test, so use v0.17.1 or later with the default test. It
+drops the rewired pairs that exist in the database after the run, so
+they still enter the decoy's adjustments, where the code above drops
+them before. `la.tl.decoyReport` summarises a target and a decoy result
+that you supply, and refuses two tables that record different tests.
+On this tonsil, with its default seed (0), the rewired database of
+`computeDecoyFDR` gets 110 calls at FDR < 0.05 with the default test
+(109 in the table above, which drops those pairs before the run), and
+17 with the matched-gene test, which calls 27 interactions with the
+real database.
 
 ## 8. The earlier tests
 

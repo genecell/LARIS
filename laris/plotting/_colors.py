@@ -47,6 +47,31 @@ def _get_cmap(name, lutsize=None):
         return cm.get_cmap(name, lutsize)
 
 
+def _distinct_colors(n):
+    """``n`` colours that are all different (v0.17.1).
+
+    Up to 10 groups: the evenly spaced tab10 samples that LARIS's plots have
+    always used, so those figures keep their colours. Beyond that the
+    samples repeat, so scanpy's palettes of 20, 28 and 102 colours are used
+    (scanpy's own choice for categorical data). Past 102 groups the colours
+    cycle, with a warning; set ``uns['<groupby>_colors']`` to choose them.
+    """
+    n = int(n)
+    if n <= 0:
+        return []
+    if n <= 10:
+        return [colors.to_hex(c) for c in _get_cmap('tab10')(np.linspace(0, 1, n))]
+    from scanpy.plotting import palettes as _palettes
+    for pal in (_palettes.default_20, _palettes.default_28, _palettes.default_102):
+        if n <= len(pal):
+            return [colors.to_hex(c) for c in pal[:n]]
+    warnings.warn(
+        f"{n} groups, but only 102 distinct default colours: colours repeat. "
+        "Set uns['<groupby>_colors'] to choose them.", UserWarning, stacklevel=3)
+    pal = _palettes.default_102
+    return [colors.to_hex(pal[i % len(pal)]) for i in range(n)]
+
+
 def _resolve_cell_type_colors(adata, groupby, cell_type_color_key=None):
     """Map cell-type labels to colors.
 
@@ -64,11 +89,11 @@ def _resolve_cell_type_colors(adata, groupby, cell_type_color_key=None):
     key = cell_type_color_key if cell_type_color_key is not None else f"{groupby}_colors"
     if key in adata.uns and len(adata.uns[key]) >= len(labels):
         palette = list(adata.uns[key])[:len(labels)]
-    else:
+    elif len(labels) <= 20:
         cmap = _get_cmap('tab20')
-        palette = [
-            colors.to_hex(cmap(i % cmap.N)) for i in range(len(labels))
-        ]
+        palette = [colors.to_hex(cmap(i)) for i in range(len(labels))]
+    else:   # tab20 would repeat colours (v0.17.1)
+        palette = _distinct_colors(len(labels))
     return dict(zip(labels, palette))
 
 

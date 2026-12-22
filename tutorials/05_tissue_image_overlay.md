@@ -233,9 +233,11 @@ la.pl.plotCCCSpatial(lr_data, "X_spatial", top, color_by="score", size=3,
 
 The cell-type mode takes the same image arguments, so cluster
 highlighting can be read against the histology. It colours the groups
-from `lr_data.uns["cluster_colors"]` when that is set; with more than
-ten groups, as the 12 clusters here, set it, because the default palette
-repeats colours beyond ten:
+from `lr_data.uns["cluster_colors"]` when that is set, and otherwise from
+a default palette whose colours are all different up to 102 groups (up
+to v0.17.0 the default repeated colours beyond ten groups, so this page
+sets one colour per cluster itself, which also works on earlier
+versions):
 
 ```python
 import scanpy as sc

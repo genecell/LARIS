@@ -14,8 +14,8 @@ LR scores, the cell type-specific table and its significance test, the matched-g
 | [`spatialAssociation`](tl.md#spatialassociation) | Label-free spatial association of each ligand with its receptor. |
 | [`prepareLRBackground`](tl.md#preparelrbackground) | Build the matched-gene background for factorized null p-values. |
 | [`permuteLRPairs`](tl.md#permutelrpairs) | Build a rewired LR database: a measurement of what the pairing adds. |
-| [`decoyFDR`](tl.md#decoyfdr) | Empirical pairing-FDR for each target row, by target-decoy estimation. |
-| [`computeDecoyFDR`](tl.md#computedecoyfdr) | One-call target-decoy FDR: build the decoy, run it, return q_decoy. |
+| [`decoyFDR`](tl.md#decoyfdr) | Target-decoy ratio for each target row: what a rewired database reproduces. |
+| [`computeDecoyFDR`](tl.md#computedecoyfdr) | One call: rewire the database, run it with the target's test, return q_decoy. |
 | [`decoyReport`](tl.md#decoyreport) | Dataset-level summary of what the database contributes over chance. |
 | [`LRBackground`](tl.md#lrbackground) | Product of `prepareLRBackground`; consumed by `runLARIS`. |
 | [`runLARIS`](tl.md#runlaris) | Identify spatially-specific ligand-receptor interactions using LARIS algorithm. |

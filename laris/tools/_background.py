@@ -2086,6 +2086,57 @@ def _prepare_background_from_cytome(
 # Calibration control
 # ---------------------------------------------------------------------------
 
+def _unique_pairs(lr_df):
+    """One row per (ligand, receptor), the first occurrence in order, as
+    :func:`prepareLRInteraction` keeps them (v0.17.1): a pair listed twice
+    must not count twice in the degree sequence of a rewiring. The two
+    columns are the key, as in prepareLRInteraction: a joined string would
+    merge distinct pairs such as A::BC and AB::C."""
+    return lr_df.drop_duplicates(subset=['ligand', 'receptor'], keep='first')
+
+
+def _gene_names_of(data):
+    """Gene names of an AnnData, or of a cytome (path or open dataset) read
+    the way :func:`laris.pp.readCytome` names them (v0.17.1)."""
+    from ..preprocessing._io import (_is_cytome_source, _open_cytome,
+                                     _cytome_gene_names)
+    if _is_cytome_source(data):
+        ds, opened_here = _open_cytome(data)
+        try:
+            return np.asarray(_cytome_gene_names(ds), dtype=str)
+        finally:
+            if opened_here:
+                ds.close()
+    return np.asarray(data.var_names, dtype=str)
+
+
+def _raw_p(res, p_col, name, require_finite=False):
+    """A table's raw P values, checked (v0.17.1): numbers in [0, 1], or
+    missing. ``require_finite`` asks for at least one value."""
+    if p_col not in res.columns:
+        raise ValueError(f"{name} has no column {p_col!r} of raw P values.")
+    raw = res[p_col]
+    p = pd.to_numeric(raw, errors='coerce')
+    bad = (raw.notna() & p.isna()).to_numpy()
+    p = p.to_numpy(float)
+    bad |= np.isinf(p)
+    if bad.any():
+        raise ValueError(
+            f"{name}[{p_col!r}] holds {int(bad.sum())} value(s) that are not "
+            f"P values (e.g. {raw[bad].iloc[0]!r}).")
+    fin = np.isfinite(p)
+    outside = fin & ((p < 0) | (p > 1))
+    if outside.any():
+        raise ValueError(
+            f"{name}[{p_col!r}] holds {int(outside.sum())} value(s) outside "
+            f"[0, 1] (e.g. {p[outside][0]!r}): not raw P values.")
+    if require_finite and not fin.any():
+        raise ValueError(
+            f"{name}[{p_col!r}] has no P value (runLARIS ran with "
+            "calculate_pvalues=False?): there is nothing to compare.")
+    return p
+
+
 def _degree_preserving_decoys(lr_df, rng, data=None, n_swap_rounds=20):
     """Rewire the database by double-edge swaps, preserving every degree.
 
@@ -2099,7 +2150,7 @@ def _degree_preserving_decoys(lr_df, rng, data=None, n_swap_rounds=20):
     lig = lr_df['ligand'].astype(str).to_numpy()
     rec = lr_df['receptor'].astype(str).to_numpy()
     if data is not None:
-        present = set(np.asarray(data.var_names, dtype=str))
+        present = set(_gene_names_of(data))
         keep = np.array([l in present and r in present
                          for l, r in zip(lig, rec)])
         lig, rec = lig[keep], rec[keep]
@@ -2135,7 +2186,7 @@ def _degree_preserving_decoys(lr_df, rng, data=None, n_swap_rounds=20):
         warnings.warn(
             f"{retained:,} of {len(decoy):,} rewired pairs coincide with a "
             "real database pair; a hub-heavy database cannot always be "
-            "fully rewired. Exclude them before using this as a null "
+            "fully rewired. Exclude them before reading the rewired run "
             "(they are marked in the 'is_real' column).", UserWarning)
     decoy['is_real'] = [e in real for e in edges]
     return decoy
@@ -2192,10 +2243,12 @@ def permuteLRPairs(
     lr_df : pandas.DataFrame
         The real database, with 'ligand' and 'receptor' columns. Its size
         sets the size of the decoy database so that the multiple-testing
-        burden matches.
-    data : AnnData, optional
-        If given, decoy genes are drawn from ``data.var_names``. Without
-        it they are drawn from the genes appearing in ``lr_df``.
+        burden matches. A pair listed twice counts once (v0.17.1), as in
+        :func:`prepareLRInteraction`.
+    data : AnnData or cytome, optional
+        If given, decoy genes are drawn from its gene names (a cytome path
+        or open dataset is read for them, v0.17.1). Without it they are
+        drawn from the genes appearing in ``lr_df``.
     random_seed : int, default=0
         Seed for the pairing.
     preserve_genes : bool, default=True
@@ -2248,6 +2301,7 @@ def permuteLRPairs(
     >>> # calls. It is not expected to be zero and is not an error rate.
     """
     rng = np.random.default_rng(random_seed)
+    lr_df = _unique_pairs(lr_df)       # v0.17.1: a duplicate counts once
     n_target = len(lr_df)
     real = set(zip(lr_df['ligand'].astype(str), lr_df['receptor'].astype(str)))
 
@@ -2263,11 +2317,11 @@ def permuteLRPairs(
         if data is None:
             raise ValueError(
                 "preserve_genes=False needs `data` to draw genes from.")
-        allg = np.asarray(data.var_names, dtype=str)
+        allg = _gene_names_of(data)
         lig_pool = rec_pool = allg
 
     if data is not None:
-        present = set(np.asarray(data.var_names, dtype=str))
+        present = set(_gene_names_of(data))
         lig_pool = np.array([g for g in lig_pool if g in present])
         rec_pool = np.array([g for g in rec_pool if g in present])
     lig_pool = np.asarray(lig_pool, dtype=str)
@@ -2310,48 +2364,207 @@ def permuteLRPairs(
 # Target-decoy empirical FDR
 # ---------------------------------------------------------------------------
 
+_DECOY_TESTS = ('weaker-partner', 'matched-gene', 'legacy')
+
+
+def _decoy_test(target_res, test, background):
+    """The test the decoy must run: the target run's own (v0.17.1).
+
+    Read from ``target_res.attrs['laris_null']``; ``test`` names it when the
+    record is missing (a table read from a file) and must agree with it
+    otherwise. The matched-gene test needs the target run's background; the
+    other tests refuse one.
+    """
+    recorded = target_res.attrs.get('laris_null') if hasattr(target_res, 'attrs') else None
+    if test is not None and test not in _DECOY_TESTS:
+        raise ValueError(f"test must be one of {_DECOY_TESTS}, got {test!r}")
+    if recorded == 'none':
+        raise ValueError(
+            "target_res has no P values (runLARIS ran with "
+            "calculate_pvalues=False): there is nothing to compare a decoy with.")
+    if recorded is not None and recorded not in _DECOY_TESTS:
+        raise ValueError(f"target_res records an unknown test {recorded!r}")
+    if recorded is None and test is None:
+        raise ValueError(
+            "target_res does not record which test produced its P values "
+            "(attrs['laris_null'] is missing, for example after reading the "
+            "table from a file). Pass test='weaker-partner', 'matched-gene' "
+            "or 'legacy': the test of the target run.")
+    if recorded is not None and test is not None and test != recorded:
+        raise ValueError(
+            f"target_res was tested with the {recorded} test, but "
+            f"test={test!r} was passed. The decoy must run the target's test.")
+    used = recorded if recorded is not None else test
+    has_bg = background is not None and not isinstance(background, str)
+    if used == 'matched-gene' and not has_bg:
+        raise ValueError(
+            "The target run used the matched-gene test: pass its background "
+            "(the LRBackground of the target run) as background=.")
+    if used != 'matched-gene' and background is not None:
+        raise ValueError(
+            f"The target run used the {used} test, which takes no "
+            "background; leave background= unset. (Up to v0.17.0 "
+            "computeDecoyFDR always ran the matched-gene test.)")
+    has_family = 'in_family' in target_res.columns
+    if used == 'weaker-partner' and not has_family:
+        raise ValueError(
+            "target_res has no column 'in_family', which the weaker-partner "
+            "test writes: it comes from another test, or the column was "
+            "dropped. Pass the test that produced it.")
+    if used != 'weaker-partner' and has_family:
+        raise ValueError(
+            f"target_res has the column 'in_family', which only the "
+            f"weaker-partner test writes, but the {used} test was named: "
+            "pass test='weaker-partner'.")
+    return used
+
+
+def _check_same_test(target_res, decoy_res):
+    """A target-decoy comparison needs both tables from the same test."""
+    a = target_res.attrs.get('laris_null') if hasattr(target_res, 'attrs') else None
+    b = decoy_res.attrs.get('laris_null') if hasattr(decoy_res, 'attrs') else None
+    for name, rec in (('target_res', a), ('decoy_res', b)):
+        if rec == 'none':
+            raise ValueError(
+                f"{name} has no P values (runLARIS ran with "
+                "calculate_pvalues=False): there is nothing to compare.")
+    if ('in_family' in target_res.columns) != ('in_family' in decoy_res.columns):
+        raise ValueError(
+            "Only one of target_res and decoy_res has the column "
+            "'in_family', which the weaker-partner test writes: the two "
+            "tables come from different tests, or a column was dropped.")
+    if a is not None and b is not None and a != b:
+        raise ValueError(
+            f"target_res was tested with the {a} test and decoy_res with the "
+            f"{b} test: compare results of the same test.")
+
+
+def _family_flags(fam, name):
+    """``in_family`` as booleans: native booleans, 0/1, or the texts
+    True/False (a CSV read as text); anything else, missing values
+    included, raises rather than being read as True."""
+    n_missing = int(fam.isna().sum())
+    if n_missing:
+        # before the boolean fast path: pandas reports a boolean categorical
+        # as boolean, and its missing entries would become True
+        raise ValueError(
+            f"{name}['in_family'] has {n_missing} missing value(s): "
+            "expected True or False.")
+    if pd.api.types.is_bool_dtype(fam.dtype):
+        return fam.to_numpy(dtype=bool)
+
+    def one(v):
+        if isinstance(v, (bool, np.bool_)):
+            return bool(v)
+        if isinstance(v, (int, float, np.integer, np.floating)) and v in (0, 1):
+            return bool(v)
+        if isinstance(v, str) and v.strip().lower() in ('true', 'false', '1', '0'):
+            return v.strip().lower() in ('true', '1')
+        raise ValueError(
+            f"{name}['in_family'] holds {v!r}: expected True or False.")
+    return np.fromiter((one(v) for v in fam.to_numpy(dtype=object)),
+                       dtype=bool, count=len(fam))
+
+
+def _decoy_prepare_kwargs(data, prepare_kwargs):
+    """The decoy's ``prepareLRInteraction`` settings (v0.17.1): the target
+    run's, except that an LR-cytome output never reuses an existing file.
+
+    Returns ``(prep, tmpdir)``. Without ``output``, the decoy's LR scores go
+    to a private temporary folder (``tmpdir``, removed by the caller); an
+    explicit ``output`` must be a new path, and ``overwrite`` is forced off,
+    so repeating the target's settings cannot replace the target's LR file.
+    """
+    from pathlib import Path
+    from ..preprocessing._io import _is_cytome_source
+    prep = dict(prepare_kwargs or {})
+    rt = prep.get('return_type', 'auto')
+    if not (rt == 'cytome' or (rt == 'auto' and _is_cytome_source(data))):
+        return prep, None
+    prep['overwrite'] = False
+    if prep.get('output') is not None:
+        if Path(str(prep['output'])).exists():
+            raise ValueError(
+                f"prepare_kwargs gives output={str(prep['output'])!r}, which "
+                "exists: computeDecoyFDR never writes the decoy's LR scores "
+                "over a file, because repeating the target's settings would "
+                "replace the target's. Give a new path, or leave output unset "
+                "for a private temporary file.")
+        return prep, None
+    import tempfile
+    tmpdir = tempfile.mkdtemp(prefix='laris_decoy_')
+    prep['output'] = f"{tmpdir}/decoy.lr.cytome"
+    return prep, tmpdir
+
+
+def _compared_rows(res, name='res'):
+    """The rows a target-decoy comparison uses (v0.17.1).
+
+    With ``in_family`` (the weaker-partner test), the tested rows: the rows
+    the calls come from. Rows outside the family keep a raw P value for
+    display (``low_support``) or P = 1, but are never adjusted or called.
+    Without the column (matched-gene, legacy, or an unrecorded generic
+    table), every row, as before; a table that records the weaker-partner
+    test but has lost the column raises instead of falling back to all rows.
+    """
+    if 'in_family' not in res.columns:
+        rec = res.attrs.get('laris_null') if hasattr(res, 'attrs') else None
+        if rec == 'weaker-partner':
+            raise ValueError(
+                f"{name} records the weaker-partner test but has no column "
+                "'in_family': the tested rows cannot be selected.")
+        return np.ones(len(res), dtype=bool)
+    return _family_flags(res['in_family'], name)
+
+
 def decoyFDR(
     target_res: pd.DataFrame,
     decoy_res: pd.DataFrame,
     p_col: str = 'p_value',
     pseudocount: float = 1.0,
 ) -> pd.Series:
-    """Empirical pairing-FDR for each target row, by target-decoy estimation.
+    """Target-decoy ratio for each target row: what a rewired database reproduces.
 
-    The factorized p-value certifies that a pair's expression is arranged
-    with respect to the tested cell types beyond expression-matched
-    chance. It does not certify the *pairing*: a degree-preserving
-    rewiring of the database reproduces part of the calls (tonsil,
-    v0.15.0: 50 against the real database's 95 at FDR < 0.05), because
-    for marker-structured pairs the pairing is unidentifiable from
-    expression and coordinates alone. See tutorial 07.
+    A call says that a pair's expression is specific to its two cell
+    types beyond expression-matched chance. Whether this ligand binds
+    this receptor comes from the database, not from the data. A
+    degree-preserving rewiring of the database (:func:`permuteLRPairs`
+    with ``method='degree'``: the same genes, each with its number of
+    partners), run through the same pipeline and the same test, shows how
+    much of the result scrambled pairings reproduce on these data
+    (tutorial 07). This function puts that comparison on each target
+    row's raw p-value: at each threshold t,
 
-    This function measures that error rate empirically, the way
-    proteomics has done for two decades (target-decoy search, Elias &
-    Gygi 2007): run the same pipeline on a decoy database whose pairings
-    are scrambled but whose genes and degrees are identical
-    (:func:`permuteLRPairs` with ``method='degree'``), and estimate, at
-    each threshold t,
+        ratio(t) = (decoy rows with p <= t, +pseudocount) / n_decoy
+                   -------------------------------------------------
+                   (target rows with p <= t)               / n_target
 
-        FDR(t) = (decoy rows with p <= t, +pseudocount) / n_decoy
-                 -------------------------------------------------
-                 (target rows with p <= t)               / n_target
+    made monotone (the minimum over all looser thresholds) and clipped to
+    1; the pseudocount keeps the ratio above 0 when decoy counts are
+    small. The construction is that of target-decoy search in proteomics
+    (Elias & Gygi 2007), but here it is a measurement of the database on
+    these data, not an error rate of the calls: two genes that mark
+    neighbouring cell types meet the test whether or not they bind, so a
+    rewired pair can be called too, and the rewired table is smaller, so
+    the whole difference cannot be put down to the pairing. It does not
+    estimate the probability that a pairing is false, it does not validate
+    a call, and no threshold should be chosen from it.
 
-    monotonized into a q-value (minimum over all looser thresholds) and
-    clipped to 1. The +1 pseudocount keeps the estimate conservative
-    when decoy counts are small.
-
-    Because the degree decoy re-pairs real genes, a fraction of decoys
-    may be genuine unannotated interactions; on tonsil this contamination
-    measures 0.3% (pathway-sharing check), so the estimate is effectively
-    unbiased there, and in general it errs conservative.
+    **Rows compared (v0.17.1).** When both tables carry ``in_family``
+    (the weaker-partner test), only the tested rows, the rows calls come
+    from; the others get NaN. Rows outside the family keep a raw P value
+    for display (``low_support``) or P = 1, but are never adjusted or
+    called. Matched-gene and legacy tables have no such column, and every
+    row with a p-value is compared, as before.
 
     Parameters
     ----------
     target_res, decoy_res : pandas.DataFrame
         Results from :func:`runLARIS` on the real and decoy databases,
-        run with the same settings and (ideally) the same background.
-        Rows of ``decoy_res`` whose pair coincides with a real database
+        run with the same settings and the same test (for the
+        matched-gene test, ideally the same background). When both tables
+        record the test (``attrs['laris_null']``), a mismatch raises
+        (v0.17.1). Rows of ``decoy_res`` whose pair coincides with a real database
         pair should be excluded first (``computeDecoyFDR`` does this).
     p_col : str, default='p_value'
         Column holding the raw p-values. Raw, not BH-adjusted: the two
@@ -2364,10 +2577,14 @@ def decoyFDR(
     -------
     pandas.Series
         ``q_decoy``, aligned to ``target_res.index``; NaN where the
-        target p is NaN.
+        target p is NaN or the row is not compared (outside the tested
+        family).
     """
-    pt = pd.to_numeric(target_res[p_col], errors='coerce').to_numpy(float)
-    pdec = pd.to_numeric(decoy_res[p_col], errors='coerce').to_numpy(float)
+    _check_same_test(target_res, decoy_res)
+    pt = _raw_p(target_res, p_col, 'target_res')
+    pt = np.where(_compared_rows(target_res, 'target_res'), pt, np.nan)
+    pdec = _raw_p(decoy_res, p_col, 'decoy_res')
+    pdec = pdec[_compared_rows(decoy_res, 'decoy_res')]
     pdec = pdec[np.isfinite(pdec)]
     n_d = len(pdec)
     if n_d == 0:
@@ -2396,24 +2613,35 @@ def computeDecoyFDR(
     data,
     lr_df: pd.DataFrame,
     target_res: pd.DataFrame,
-    background: "LRBackground",
+    background: Optional["LRBackground"] = None,
     random_seed: int = 0,
     prepare_kwargs: Optional[dict] = None,
     run_kwargs: Optional[dict] = None,
     verbosity: int = 1,
+    test: Optional[str] = None,
 ):
-    """One-call target-decoy FDR: build the decoy, run it, return q_decoy.
+    """One call: rewire the database, run it with the target's test, return q_decoy.
 
     Builds a degree-preserving decoy database, runs it through
-    ``prepareLRInteraction`` + ``runLARIS`` against the *same* background
-    (valid because the rewiring preserves the exact gene multiset, so
-    every per-gene matched set is identical), drops decoy rows whose
-    pair coincides with a real one, and returns
-    ``(q_decoy, decoy_res)``.
+    ``prepareLRInteraction`` + ``runLARIS`` with the *same test* as the
+    target run, drops decoy rows whose pair coincides with a real one, and
+    returns ``(q_decoy, decoy_res)``. ``q_decoy`` is :func:`decoyFDR`'s
+    ratio: a measurement of the database on these data, not an error rate
+    of the calls (tutorial 07).
+
+    The test is the one recorded in ``target_res.attrs['laris_null']``
+    (v0.17.1): the weaker-partner test (the default of ``runLARIS``),
+    the matched-gene test (then ``background`` must be the target run's
+    background; the rewiring keeps the exact gene multiset, so every
+    per-gene matched set is the same), or the legacy test. If the record
+    was lost (a table saved as CSV, for example; a pickle keeps it), pass
+    ``test=``. Up to v0.17.0 the decoy always ran the matched-gene test,
+    whatever test produced ``target_res``.
 
     ``prepare_kwargs`` and ``run_kwargs`` must repeat the settings of the
     target run (``use_rep_spatial``, ``groupby``, ...); they are passed
-    through verbatim.
+    through verbatim, except ``test`` and ``background``, which this
+    function sets.
 
     Parameters
     ----------
@@ -2425,19 +2653,34 @@ def computeDecoyFDR(
     target_res : pandas.DataFrame
         The target run's results (``runLARIS``'s cell-type table), whose
         raw ``p_value`` the q-values are computed for.
-    background : LRBackground
-        The target run's background. The decoy keeps every gene and degree,
-        so the same matched sets and tables apply.
+    background : LRBackground, optional
+        The target run's background, for a target tested with the
+        matched-gene test (required then, and refused for the other
+        tests). The decoy keeps every gene and degree, so the same matched
+        sets and tables apply.
     random_seed : int, default=0
         Seed of the rewiring.
     prepare_kwargs : dict, optional
         Keyword arguments for ``prepareLRInteraction`` on the decoy
-        database; repeat the target run's settings.
+        database; repeat the target run's settings, with one exception
+        (v0.17.1): when the LR scores are written as a cytome (a cytome
+        ``data``, or ``return_type='cytome'``), the decoy never writes over a
+        file. Without ``output`` its LR scores go to a private temporary
+        file, removed after the run; an explicit ``output`` must be a new
+        path (an existing one is refused before rewiring), and
+        ``overwrite`` is set to False. The target's LR file is never
+        replaced.
     run_kwargs : dict, optional
         Keyword arguments for ``runLARIS`` on the decoy database; repeat the
         target run's settings.
     verbosity : int, default=1
         1 prints the decoy's size; 0 is silent.
+    test : {'weaker-partner', 'matched-gene', 'legacy'}, optional
+        The test that produced ``target_res``. Read from
+        ``target_res.attrs['laris_null']`` when absent; given together with
+        that record, it must agree with it, and with the table's columns
+        (only the weaker-partner test writes ``in_family``). (Added in
+        v0.17.1.)
 
     Returns
     -------
@@ -2446,37 +2689,89 @@ def computeDecoyFDR(
         (:func:`decoyFDR`), aligned to ``target_res.index``.
     decoy_res : pandas.DataFrame
         The decoy run's results, without rows whose pair coincides with a
-        real database pair.
+        real database pair. Its ``attrs['laris_test']`` (the report of
+        :func:`runLARIS`) describes the whole decoy run, those rows
+        included.
 
     Examples
     --------
+    >>> _, res = la.tl.runLARIS(lr_data, adata, use_rep="X_spatial",
+    ...                         use_rep_spatial="X_spatial",
+    ...                         groupby="cell_type")      # the default test
     >>> q, dec = la.tl.computeDecoyFDR(
-    ...     adata, lr_df, res, background=bg,
+    ...     adata, lr_df, res,
     ...     prepare_kwargs={"use_rep_spatial": "X_spatial"},
     ...     run_kwargs={"use_rep": "X_spatial",
     ...                 "use_rep_spatial": "X_spatial",
     ...                 "groupby": "cell_type"})
     >>> res["q_decoy"] = q
+
+    A target tested with the matched-gene test passes its background:
+
+    >>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res_mg, background=bg,
+    ...                                prepare_kwargs=..., run_kwargs=...)
     """
     from ._prepare import prepareLRInteraction
     from ._runLARIS import runLARIS
 
-    say = print if verbosity else (lambda *a, **k: None)
-    decoy = permuteLRPairs(lr_df, data, random_seed=random_seed,
-                           method='degree')
-    n_real = int(decoy['is_real'].sum())
-    say(f"  - decoy database: {len(decoy):,} rewired pairs "
-        f"({n_real:,} coincide with real pairs and will be excluded)")
-
-    prep = dict(prepare_kwargs or {})
+    used = _decoy_test(target_res, test, background)
     runk = dict(run_kwargs or {})
-    lr_d = prepareLRInteraction(data, decoy[['ligand', 'receptor']], **prep)
-    out = runLARIS(lr_d, data, background=background, **runk)
+    for key in ('test', 'background'):
+        if key in runk:
+            raise ValueError(
+                f"run_kwargs must not set {key!r}: computeDecoyFDR runs the "
+                "decoy with the test of the target run (pass test= or "
+                "background= to computeDecoyFDR itself).")
+    if not runk.get('calculate_pvalues', True):
+        raise ValueError(
+            "run_kwargs sets calculate_pvalues=False: the decoy needs P "
+            "values to be compared with the target.")
+    if not runk.get('by_celltype', True):
+        raise ValueError(
+            "run_kwargs sets by_celltype=False: the comparison needs "
+            "runLARIS's cell-type table, as for the target.")
+    for col in ('interaction_name', 'p_value'):
+        if col not in target_res.columns:
+            raise ValueError(
+                f"target_res has no column {col!r}: pass the cell-type table "
+                "of runLARIS, run with P values.")
+    p_t = _raw_p(target_res, 'p_value', 'target_res', require_finite=True)
+    if not np.isfinite(p_t[_compared_rows(target_res, 'target_res')]).any():
+        raise ValueError(
+            "target_res has no raw P value among the rows compared (for the "
+            "weaker-partner test, the rows with in_family True): there is "
+            "nothing to compare.")
+    runk['test'] = used
+    if used == 'matched-gene':
+        runk['background'] = background
+
+    say = print if verbosity else (lambda *a, **k: None)
+    # v0.17.1: decided before rewiring; the default LR file of a cytome is
+    # the target's own ('<sample>.lr.cytome'), and is never written to
+    prep, tmpdir = _decoy_prepare_kwargs(data, prepare_kwargs)
+    try:
+        decoy = permuteLRPairs(lr_df, data, random_seed=random_seed,
+                               method='degree')
+        n_real = int(decoy['is_real'].sum())
+        say(f"  - decoy database: {len(decoy):,} rewired pairs "
+            f"({n_real:,} coincide with real pairs and will be excluded)")
+        lr_d = prepareLRInteraction(data, decoy[['ligand', 'receptor']], **prep)
+        out = runLARIS(lr_d, data, **runk)
+    finally:
+        if tmpdir is not None:
+            import shutil
+            shutil.rmtree(tmpdir, ignore_errors=True)
     decoy_res = out[1] if isinstance(out, tuple) else out
     real_names = set(decoy.loc[decoy['is_real'], 'interaction_name'])
     decoy_res = decoy_res[
         ~decoy_res['interaction_name'].isin(real_names)].copy()
-    say(f"  - decoy rows tested: {len(decoy_res):,}")
+    ran = decoy_res.attrs.get('laris_null')
+    if ran is not None and ran != used:
+        raise RuntimeError(
+            f"the decoy run recorded the {ran} test, not the {used} test.")
+    decoy_res.attrs['laris_null'] = used
+    say(f"  - decoy rows returned: {len(decoy_res):,} ({used} test; "
+        "rows of rewired pairs that are real pairs dropped)")
 
     q = decoyFDR(target_res, decoy_res)
     return q, decoy_res
@@ -2492,25 +2787,30 @@ def decoyReport(
 ) -> dict:
     """Dataset-level summary of what the database contributes over chance.
 
-    ``p_value`` answers: *is this pair's expression arranged specifically
-    with respect to these two cell types, beyond expression-matched
-    chance?* It does not answer *does this ligand bind this receptor
-    here?* - the pairing is asserted by the database, not measured from
-    the data. A degree-preserving rewiring of the database, scored
-    identically, quantifies the difference: whatever it recovers is what
-    chance pairing alone achieves on this dataset.
+    ``p_value`` answers: *is this pair's expression specific to these two
+    cell types, beyond expression-matched chance?* It does not answer
+    *does this ligand bind this receptor here?*: the pairing comes from
+    the database, not from the data. A degree-preserving rewiring of the
+    database, run the same way, shows how much of the result scrambled
+    pairings reproduce on these data.
 
-    This returns (and by default prints) that comparison at the dataset
-    level, which is the scale at which it is informative - the per-row
-    q-value from :func:`decoyFDR` is close to constant within a dataset,
-    so a single figure carries nearly all of the signal.
+    This returns (and by default prints) that comparison for the whole
+    table: at each threshold, the calls of each run and the ratio of their
+    shares, ((decoy calls + 1) / decoy rows) / (target calls / target
+    rows), clipped to 1, and the smallest :func:`decoyFDR` value. Both
+    are measurements of the database on these data, not error rates of
+    the calls (tutorial 07): neither validates a call, and no threshold
+    should be chosen from them. When both tables carry ``in_family`` (the
+    weaker-partner test), the rows are the tested ones (v0.17.1).
 
     Parameters
     ----------
     target_res, decoy_res : pandas.DataFrame
-        ``runLARIS`` results for the real and decoy databases, same
-        settings, ideally the same background. See
-        :func:`computeDecoyFDR`, which produces ``decoy_res``.
+        ``runLARIS`` results for the real and decoy databases, with the
+        same settings and the same test (for the matched-gene test,
+        ideally the same background). See :func:`computeDecoyFDR`, which
+        produces ``decoy_res``. When both tables record the test
+        (``attrs['laris_null']``), a mismatch raises (v0.17.1).
     thresholds : tuple of float, default=(0.05, 0.01)
         FDR thresholds to report.
     p_col : str, default='p_value'
@@ -2523,24 +2823,39 @@ def decoyReport(
     Returns
     -------
     dict
-        ``per_threshold`` (target calls, decoy calls, and the estimated
-        pairing-FDR at each threshold), ``q_min``, and ``n_rows``.
+        ``per_threshold`` (target calls, decoy calls, and their ratio at
+        each threshold, under the key ``pairing_fdr`` kept from v0.15),
+        ``q_min`` (the smallest :func:`decoyFDR` value), and ``n_rows``
+        (the rows compared).
 
     Examples
     --------
-    >>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res, background=bg,
+    >>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res,
     ...                                prepare_kwargs=..., run_kwargs=...)
     >>> rep = la.tl.decoyReport(res, dec)
     """
-    n_t = int(target_res[p_col].notna().sum())
-    n_d = int(decoy_res[p_col].notna().sum())
+    _check_same_test(target_res, decoy_res)
+    rows = {}
+    for name, res in (('target_res', target_res), ('decoy_res', decoy_res)):
+        p = _raw_p(res, p_col, name)
+        f = _raw_p(res, fdr_col, name)
+        keep = _compared_rows(res, name)
+        bad = keep & np.isfinite(f) & ~np.isfinite(p)
+        if bad.any():
+            raise ValueError(
+                f"{name}: {int(bad.sum())} compared row(s) have an adjusted "
+                "P value but no raw P value.")
+        rows[name] = (p[keep], f[keep])
+    (p_t, f_t), (p_d, f_d) = rows['target_res'], rows['decoy_res']
+    n_t = int(np.isfinite(p_t).sum())
+    n_d = int(np.isfinite(p_d).sum())
     if n_t == 0 or n_d == 0:
         raise ValueError("target_res and decoy_res must both contain "
                          "finite p-values.")
     out = {"n_rows": {"target": n_t, "decoy": n_d}, "per_threshold": {}}
     for t in thresholds:
-        a = int((target_res[fdr_col] < t).sum())
-        b = int((decoy_res[fdr_col] < t).sum())
+        a = int((f_t < t).sum())
+        b = int((f_d < t).sum())
         est = ((b + 1) / n_d) / max(a / n_t, 1e-12)
         out["per_threshold"][t] = {
             "target_calls": a, "decoy_calls": b,
@@ -2552,21 +2867,18 @@ def decoyReport(
         print("\n" + "=" * 66)
         print("TARGET-DECOY REPORT — what the database contributes")
         print("=" * 66)
-        print("  The p-value tests how the pair's expression is ARRANGED "
-              "with respect\n  to the cell types. The PAIRING itself comes "
-              "from the database, not\n  from the data. A rewired database "
-              "scored the same way shows how much\n  of the result chance "
-              "pairing alone reproduces here.\n")
+        print("  The p-value tests whether the pair's expression is SPECIFIC "
+              "to the\n  two cell types. The PAIRING comes from the database, "
+              "not from the\n  data. A rewired database run the same way shows "
+              "how much of the\n  result scrambled pairings reproduce here.\n")
         for t, d in out["per_threshold"].items():
             print(f"  FDR < {t:<5}  real database {d['target_calls']:>7,} calls"
                   f"   |  rewired {d['decoy_calls']:>7,}"
-                  f"   |  estimated pairing-FDR {d['pairing_fdr']:.2f}")
-        print(f"\n  Best attainable pairing-FDR on this dataset: {out['q_min']}")
-        print("  Read as: of the calls at this threshold, roughly this "
-              "fraction are\n  matched by a database whose pairings are "
-              "random. High values do not\n  mean the interactions are "
-              "absent - they mean the DATA cannot\n  distinguish this "
-              "pairing from a comparable one, so the evidence for\n  the "
-              "pairing rests on the database. See tutorial 07.")
+                  f"   |  ratio of shares {d['pairing_fdr']:.2f}")
+        print(f"\n  Smallest per-row ratio (decoyFDR) on this dataset: {out['q_min']}")
+        print("  A measurement of the database on these data, not an error "
+              "rate of\n  the calls: two genes that mark neighbouring cell "
+              "types meet the test\n  whether or not they bind. Do not "
+              "choose a threshold from it. See\n  tutorial 07.")
         print("=" * 66 + "\n")
     return out

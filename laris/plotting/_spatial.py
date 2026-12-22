@@ -33,7 +33,7 @@ try:
 except ImportError:
     SCIPY_AVAILABLE = False
 
-from ._colors import _get_cmap, pos_cmap, _resolve_cell_type_colors
+from ._colors import _get_cmap, pos_cmap, _resolve_cell_type_colors, _distinct_colors
 from ._utils import _log_message, _save_figure
 from ._spatial_image import (_render_score_overlay, _resolve_background_image,
                              _draw_image_overlay, _image_axis_limits)
@@ -259,6 +259,7 @@ def plotCCCSpatial(
             lr_adata_sorted = lr_adata[sorted_idx].copy()
 
             palette = {'background': background_color}
+            default_colors = None     # computed only if a colour is missing
             for i, ct in enumerate(full_categories):
                 try:
                     palette[ct] = lr_adata.uns[f'{cell_type}_colors'][i]
@@ -267,9 +268,8 @@ def plotCCCSpatial(
                         f"Color for {ct} not found. Using default.",
                         2, verbosity, 'warning'
                     )
-                    default_colors = _get_cmap('tab10')(
-                        np.linspace(0, 1, len(full_categories))
-                    )
+                    if default_colors is None:
+                        default_colors = _distinct_colors(len(full_categories))
                     palette[ct] = default_colors[i]
 
             color_column = 'interaction_highlight'
@@ -305,7 +305,7 @@ def plotCCCSpatial(
             ].copy()
 
             if colors is None:
-                colors = plt.cm.tab10(np.linspace(0, 1, len(selected_cell_types)))
+                colors = _distinct_colors(len(selected_cell_types))
             elif len(selected_cell_types) != len(colors):
                 _log_message(
                     "Length of selected_cell_types and colors must match.",

@@ -10,8 +10,8 @@ LR scores, the cell type-specific table and its significance test, the matched-g
 | [`spatialAssociation`](#spatialassociation) | Label-free spatial association of each ligand with its receptor. |
 | [`prepareLRBackground`](#preparelrbackground) | Build the matched-gene background for factorized null p-values. |
 | [`permuteLRPairs`](#permutelrpairs) | Build a rewired LR database: a measurement of what the pairing adds. |
-| [`decoyFDR`](#decoyfdr) | Empirical pairing-FDR for each target row, by target-decoy estimation. |
-| [`computeDecoyFDR`](#computedecoyfdr) | One-call target-decoy FDR: build the decoy, run it, return q_decoy. |
+| [`decoyFDR`](#decoyfdr) | Target-decoy ratio for each target row: what a rewired database reproduces. |
+| [`computeDecoyFDR`](#computedecoyfdr) | One call: rewire the database, run it with the target's test, return q_decoy. |
 | [`decoyReport`](#decoyreport) | Dataset-level summary of what the database contributes over chance. |
 | [`LRBackground`](#lrbackground) | Product of `prepareLRBackground`; consumed by `runLARIS`. |
 | [`runLARIS`](#runlaris) | Identify spatially-specific ligand-receptor interactions using LARIS algorithm. |
@@ -367,8 +367,8 @@ as well.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `lr_df` | pandas.DataFrame | The real database, with 'ligand' and 'receptor' columns. Its size sets the size of the decoy database so that the multiple-testing burden matches. |
-| `data` | AnnData, optional | If given, decoy genes are drawn from `data.var_names`. Without it they are drawn from the genes appearing in `lr_df`. |
+| `lr_df` | pandas.DataFrame | The real database, with 'ligand' and 'receptor' columns. Its size sets the size of the decoy database so that the multiple-testing burden matches. A pair listed twice counts once (v0.17.1), as in `prepareLRInteraction`. |
+| `data` | AnnData or cytome, optional | If given, decoy genes are drawn from its gene names (a cytome path or open dataset is read for them, v0.17.1). Without it they are drawn from the genes appearing in `lr_df`. |
 | `random_seed` | int, default=0 | Seed for the pairing. |
 | `preserve_genes` | bool, default=True | Draw ligands from the real ligand pool and receptors from the real receptor pool, re-pairing them at random. This keeps the marginal expression distribution of each side realistic and changes only the pairing, which is the thing being tested. Set False to draw both sides from all available genes. Ignored when `method='degree'`, which always reuses the real genes. |
 | `method` | {'degree', 'uniform'}, default='degree' | How the decoys are drawn.<br><br>`'degree'` rewires the real database by repeated double-edge swaps: pick two pairs (L1,R1) and (L2,R2) and replace them with (L1,R2) and (L2,R1). Every gene therefore appears in **exactly as many decoy pairs as real ones**, and only the pairing changes.<br><br>This matters more than it sounds. Curated databases are strongly hub-structured - in CellChatDB's human table restricted to a tonsil, ITGB1 appears in 55 pairs and the median gene in 2, with the top 10% of genes carrying ~40% of the pairs. Drawing decoys uniformly flattens that: it under-samples the broadly expressed integrin and collagen hubs, which are individually unremarkable and dilute the real database's hit rate, and over-samples rare cell-type-restricted genes, which are not. A uniform decoy is therefore an *easier* database than the real one and will overstate the false-positive rate.<br><br>`'uniform'` is the naive version, kept because it is the obvious thing to try and the comparison between the two is informative. |
@@ -410,43 +410,47 @@ la.tl.decoyFDR(
 )
 ```
 
-Empirical pairing-FDR for each target row, by target-decoy estimation.
+Target-decoy ratio for each target row: what a rewired database reproduces.
 
-The factorized p-value certifies that a pair's expression is arranged
-with respect to the tested cell types beyond expression-matched
-chance. It does not certify the *pairing*: a degree-preserving
-rewiring of the database reproduces part of the calls (tonsil,
-v0.15.0: 50 against the real database's 95 at FDR < 0.05), because
-for marker-structured pairs the pairing is unidentifiable from
-expression and coordinates alone. See tutorial 07.
-
-This function measures that error rate empirically, the way
-proteomics has done for two decades (target-decoy search, Elias &
-Gygi 2007): run the same pipeline on a decoy database whose pairings
-are scrambled but whose genes and degrees are identical
-(`permuteLRPairs` with `method='degree'`), and estimate, at
-each threshold t,
+A call says that a pair's expression is specific to its two cell
+types beyond expression-matched chance. Whether this ligand binds
+this receptor comes from the database, not from the data. A
+degree-preserving rewiring of the database (`permuteLRPairs`
+with `method='degree'`: the same genes, each with its number of
+partners), run through the same pipeline and the same test, shows how
+much of the result scrambled pairings reproduce on these data
+(tutorial 07). This function puts that comparison on each target
+row's raw p-value: at each threshold t,
 
 ```text
-FDR(t) = (decoy rows with p <= t, +pseudocount) / n_decoy
-         -------------------------------------------------
-         (target rows with p <= t)               / n_target
+ratio(t) = (decoy rows with p <= t, +pseudocount) / n_decoy
+           -------------------------------------------------
+           (target rows with p <= t)               / n_target
 ```
 
-monotonized into a q-value (minimum over all looser thresholds) and
-clipped to 1. The +1 pseudocount keeps the estimate conservative
-when decoy counts are small.
+made monotone (the minimum over all looser thresholds) and clipped to
+1; the pseudocount keeps the ratio above 0 when decoy counts are
+small. The construction is that of target-decoy search in proteomics
+(Elias & Gygi 2007), but here it is a measurement of the database on
+these data, not an error rate of the calls: two genes that mark
+neighbouring cell types meet the test whether or not they bind, so a
+rewired pair can be called too, and the rewired table is smaller, so
+the whole difference cannot be put down to the pairing. It does not
+estimate the probability that a pairing is false, it does not validate
+a call, and no threshold should be chosen from it.
 
-Because the degree decoy re-pairs real genes, a fraction of decoys
-may be genuine unannotated interactions; on tonsil this contamination
-measures 0.3% (pathway-sharing check), so the estimate is effectively
-unbiased there, and in general it errs conservative.
+**Rows compared (v0.17.1).** When both tables carry `in_family`
+(the weaker-partner test), only the tested rows, the rows calls come
+from; the others get NaN. Rows outside the family keep a raw P value
+for display (`low_support`) or P = 1, but are never adjusted or
+called. Matched-gene and legacy tables have no such column, and every
+row with a p-value is compared, as before.
 
 **Parameters**
 
 | Parameter | Type | Description |
 |---|---|---|
-| `target_res`, `decoy_res` | pandas.DataFrame | Results from `runLARIS` on the real and decoy databases, run with the same settings and (ideally) the same background. Rows of `decoy_res` whose pair coincides with a real database pair should be excluded first (`computeDecoyFDR` does this). |
+| `target_res`, `decoy_res` | pandas.DataFrame | Results from `runLARIS` on the real and decoy databases, run with the same settings and the same test (for the matched-gene test, ideally the same background). When both tables record the test (`attrs['laris_null']`), a mismatch raises (v0.17.1). Rows of `decoy_res` whose pair coincides with a real database pair should be excluded first (`computeDecoyFDR` does this). |
 | `p_col` | str, default='p_value' | Column holding the raw p-values. Raw, not BH-adjusted: the two runs have different multiplicity structures, and the raw p is the comparable scale. |
 | `pseudocount` | float, default=1.0 | Added to the decoy count at every threshold. |
 
@@ -455,7 +459,8 @@ unbiased there, and in general it errs conservative.
 - **pandas.Series**
 
   `q_decoy`, aligned to `target_res.index`; NaN where the
-  target p is NaN.
+  target p is NaN or the row is not compared (outside the tested
+  family).
 
 ---
 
@@ -468,26 +473,37 @@ la.tl.computeDecoyFDR(
     data,
     lr_df,
     target_res,
-    background,
+    background=None,
     random_seed=0,
     prepare_kwargs=None,
     run_kwargs=None,
     verbosity=1,
+    test=None,
 )
 ```
 
-One-call target-decoy FDR: build the decoy, run it, return q_decoy.
+One call: rewire the database, run it with the target's test, return q_decoy.
 
 Builds a degree-preserving decoy database, runs it through
-`prepareLRInteraction` + `runLARIS` against the *same* background
-(valid because the rewiring preserves the exact gene multiset, so
-every per-gene matched set is identical), drops decoy rows whose
-pair coincides with a real one, and returns
-`(q_decoy, decoy_res)`.
+`prepareLRInteraction` + `runLARIS` with the *same test* as the
+target run, drops decoy rows whose pair coincides with a real one, and
+returns `(q_decoy, decoy_res)`. `q_decoy` is `decoyFDR`'s
+ratio: a measurement of the database on these data, not an error rate
+of the calls (tutorial 07).
+
+The test is the one recorded in `target_res.attrs['laris_null']`
+(v0.17.1): the weaker-partner test (the default of `runLARIS`),
+the matched-gene test (then `background` must be the target run's
+background; the rewiring keeps the exact gene multiset, so every
+per-gene matched set is the same), or the legacy test. If the record
+was lost (a table saved as CSV, for example; a pickle keeps it), pass
+`test=`. Up to v0.17.0 the decoy always ran the matched-gene test,
+whatever test produced `target_res`.
 
 `prepare_kwargs` and `run_kwargs` must repeat the settings of the
 target run (`use_rep_spatial`, `groupby`, ...); they are passed
-through verbatim.
+through verbatim, except `test` and `background`, which this
+function sets.
 
 **Parameters**
 
@@ -496,11 +512,12 @@ through verbatim.
 | `data` | AnnData, str or cytome dataset | The expression data of the target run. |
 | `lr_df` | pandas.DataFrame | The real LR database of the target run ('ligand'/'receptor' columns); it is rewired into the decoy. |
 | `target_res` | pandas.DataFrame | The target run's results (`runLARIS`'s cell-type table), whose raw `p_value` the q-values are computed for. |
-| `background` | LRBackground | The target run's background. The decoy keeps every gene and degree, so the same matched sets and tables apply. |
+| `background` | LRBackground, optional | The target run's background, for a target tested with the matched-gene test (required then, and refused for the other tests). The decoy keeps every gene and degree, so the same matched sets and tables apply. |
 | `random_seed` | int, default=0 | Seed of the rewiring. |
-| `prepare_kwargs` | dict, optional | Keyword arguments for `prepareLRInteraction` on the decoy database; repeat the target run's settings. |
+| `prepare_kwargs` | dict, optional | Keyword arguments for `prepareLRInteraction` on the decoy database; repeat the target run's settings, with one exception (v0.17.1): when the LR scores are written as a cytome (a cytome `data`, or `return_type='cytome'`), the decoy never writes over a file. Without `output` its LR scores go to a private temporary file, removed after the run; an explicit `output` must be a new path (an existing one is refused before rewiring), and `overwrite` is set to False. The target's LR file is never replaced. |
 | `run_kwargs` | dict, optional | Keyword arguments for `runLARIS` on the decoy database; repeat the target run's settings. |
 | `verbosity` | int, default=1 | 1 prints the decoy's size; 0 is silent. |
+| `test` | {'weaker-partner', 'matched-gene', 'legacy'}, optional | The test that produced `target_res`. Read from `target_res.attrs['laris_null']` when absent; given together with that record, it must agree with it, and with the table's columns (only the weaker-partner test writes `in_family`). (Added in v0.17.1.) |
 
 **Returns**
 
@@ -512,18 +529,30 @@ through verbatim.
 - **`decoy_res` : pandas.DataFrame**
 
   The decoy run's results, without rows whose pair coincides with a
-  real database pair.
+  real database pair. Its `attrs['laris_test']` (the report of
+  `runLARIS`) describes the whole decoy run, those rows
+  included.
 
 **Examples**
 
 ```python
+>>> _, res = la.tl.runLARIS(lr_data, adata, use_rep="X_spatial",
+...                         use_rep_spatial="X_spatial",
+...                         groupby="cell_type")      # the default test
 >>> q, dec = la.tl.computeDecoyFDR(
-...     adata, lr_df, res, background=bg,
+...     adata, lr_df, res,
 ...     prepare_kwargs={"use_rep_spatial": "X_spatial"},
 ...     run_kwargs={"use_rep": "X_spatial",
 ...                 "use_rep_spatial": "X_spatial",
 ...                 "groupby": "cell_type"})
 >>> res["q_decoy"] = q
+```
+
+A target tested with the matched-gene test passes its background:
+
+```python
+>>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res_mg, background=bg,
+...                                prepare_kwargs=..., run_kwargs=...)
 ```
 
 ---
@@ -545,24 +574,27 @@ la.tl.decoyReport(
 
 Dataset-level summary of what the database contributes over chance.
 
-`p_value` answers: *is this pair's expression arranged specifically
-with respect to these two cell types, beyond expression-matched
-chance?* It does not answer *does this ligand bind this receptor
-here?* - the pairing is asserted by the database, not measured from
-the data. A degree-preserving rewiring of the database, scored
-identically, quantifies the difference: whatever it recovers is what
-chance pairing alone achieves on this dataset.
+`p_value` answers: *is this pair's expression specific to these two
+cell types, beyond expression-matched chance?* It does not answer
+*does this ligand bind this receptor here?*: the pairing comes from
+the database, not from the data. A degree-preserving rewiring of the
+database, run the same way, shows how much of the result scrambled
+pairings reproduce on these data.
 
-This returns (and by default prints) that comparison at the dataset
-level, which is the scale at which it is informative - the per-row
-q-value from `decoyFDR` is close to constant within a dataset,
-so a single figure carries nearly all of the signal.
+This returns (and by default prints) that comparison for the whole
+table: at each threshold, the calls of each run and the ratio of their
+shares, ((decoy calls + 1) / decoy rows) / (target calls / target
+rows), clipped to 1, and the smallest `decoyFDR` value. Both
+are measurements of the database on these data, not error rates of
+the calls (tutorial 07): neither validates a call, and no threshold
+should be chosen from them. When both tables carry `in_family` (the
+weaker-partner test), the rows are the tested ones (v0.17.1).
 
 **Parameters**
 
 | Parameter | Type | Description |
 |---|---|---|
-| `target_res`, `decoy_res` | pandas.DataFrame | `runLARIS` results for the real and decoy databases, same settings, ideally the same background. See `computeDecoyFDR`, which produces `decoy_res`. |
+| `target_res`, `decoy_res` | pandas.DataFrame | `runLARIS` results for the real and decoy databases, with the same settings and the same test (for the matched-gene test, ideally the same background). See `computeDecoyFDR`, which produces `decoy_res`. When both tables record the test (`attrs['laris_null']`), a mismatch raises (v0.17.1). |
 | `thresholds` | tuple of float, default=(0.05, 0.01) | FDR thresholds to report. |
 | `p_col` | str, default='p_value' | Column holding the raw p-values (for the q-values). |
 | `fdr_col` | str, default='p_value_fdr' | Column holding each run's own FDR (for the call counts). |
@@ -572,13 +604,15 @@ so a single figure carries nearly all of the signal.
 
 - **dict**
 
-  `per_threshold` (target calls, decoy calls, and the estimated
-  pairing-FDR at each threshold), `q_min`, and `n_rows`.
+  `per_threshold` (target calls, decoy calls, and their ratio at
+  each threshold, under the key `pairing_fdr` kept from v0.15),
+  `q_min` (the smallest `decoyFDR` value), and `n_rows`
+  (the rows compared).
 
 **Examples**
 
 ```python
->>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res, background=bg,
+>>> q, dec = la.tl.computeDecoyFDR(adata, lr_df, res,
 ...                                prepare_kwargs=..., run_kwargs=...)
 >>> rep = la.tl.decoyReport(res, dec)
 ```

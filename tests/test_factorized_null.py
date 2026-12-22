@@ -1077,7 +1077,9 @@ class TestDecoyReport:
             assert 0 <= d["pairing_fdr"] <= 1
             assert d["target_calls"] >= 0 and d["decoy_calls"] >= 0
         out = capsys.readouterr().out
-        assert "TARGET-DECOY REPORT" in out and "pairing-FDR" in out
+        # v0.17.1: the report names the ratio as a measurement, not an FDR
+        assert "TARGET-DECOY REPORT" in out and "ratio of shares" in out
+        assert "not an error" in out and "pairing-FDR" not in out
 
     def test_silent_when_verbosity_zero(self, capsys):
         la.tl.decoyReport(self._pair(planted=50), self._pair(seed=3),
