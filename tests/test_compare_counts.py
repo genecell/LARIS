@@ -26,8 +26,11 @@ from laris.tools._compareCounts import (
     _stream_geometry_scalars,
 )
 
-R_EDGER_BIN = "/data1/rukshina/.conda/envs/infog_bench/bin/Rscript"
-HAS_R_EDGER = Path(R_EDGER_BIN).exists()
+# The parity tests against edgeR/limma run R: set LARIS_TEST_RSCRIPT to an Rscript
+# that has edgeR and limma installed; without it they are skipped.
+R_EDGER_BIN = os.environ.get("LARIS_TEST_RSCRIPT", "")
+HAS_R_EDGER = (bool(R_EDGER_BIN) and os.path.isfile(R_EDGER_BIN)
+               and os.access(R_EDGER_BIN, os.X_OK))      # a full path; PATH is not searched
 
 
 def _make_synthetic_cohort(
@@ -982,7 +985,7 @@ def test_multicondition_and_custom_contrast():
 # 7. Offline exact parity vs R edgeR 4.0.16 / limma 3.58.1 (§48.5 item 9)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(not HAS_R_EDGER, reason="read-only infog_bench R not available")
+@pytest.mark.skipif(not HAS_R_EDGER, reason="set LARIS_TEST_RSCRIPT to the full path of an Rscript with edgeR and limma")
 def test_edger_tmm_parity():
     rng = np.random.default_rng(20261)
     cases = {}
@@ -1018,7 +1021,7 @@ def test_edger_tmm_parity():
             assert max_df < 1e-10, f"TMM mismatch on {name}: max|df|={max_df}"
 
 
-@pytest.mark.skipif(not HAS_R_EDGER, reason="read-only infog_bench R not available")
+@pytest.mark.skipif(not HAS_R_EDGER, reason="set LARIS_TEST_RSCRIPT to the full path of an Rscript with edgeR and limma")
 @pytest.mark.parametrize("case", [
     "Y0_int_nb",
     "Y0_div_cont",
@@ -2428,7 +2431,7 @@ def test_3b_off_eliminates_pdiag_paracrine_simpsons_paradox():
     assert med_on < -0.20, f"Expected negative V-stat p_diag bias when diag kept, got {med_on:.3f}"
 
 
-@pytest.mark.skipif(not HAS_R_EDGER, reason="read-only infog_bench R not available")
+@pytest.mark.skipif(not HAS_R_EDGER, reason="set LARIS_TEST_RSCRIPT to the full path of an Rscript with edgeR and limma")
 @pytest.mark.parametrize("with_trend", [False, True])
 def test_edger_ql_nb_robust_parity_and_single_mouse_burst(with_trend):
     """Exact parity vs edgeR 4.0.16::glmQLFit(..., robust=TRUE) incl. focal burst & KO zeros."""
@@ -2573,7 +2576,7 @@ def test_rc1_defaults_and_small_n_robust_no_nan_or_crash():
     np.testing.assert_allclose(lr_1_r['pvalue'].iloc[0], lr_1_nr['pvalue'].iloc[0], rtol=1e-13)
 
 
-@pytest.mark.skipif(not HAS_R_EDGER, reason="read-only infog_bench R not available")
+@pytest.mark.skipif(not HAS_R_EDGER, reason="set LARIS_TEST_RSCRIPT to the full path of an Rscript with edgeR and limma")
 def test_clowess_and_robust_small_and_tied_parity_vs_limma():
     """Exact parity of pure-NumPy clowess + _fit_fdist_robustly on small & tied covariates."""
     from scipy import stats

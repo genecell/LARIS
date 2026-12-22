@@ -13,7 +13,7 @@ LARIS is a Python package for analyzing ligand-receptor interactions in spatial 
 ### Feature
 
 - **Spatial LR interaction strength**: Calculate ligand-receptor interaction scores for each individual cell
-- **Spatial specificity**: Identify LR pairs with significant spatial variable patterns
+- **Spatial specificity**: Rank LR pairs by the spatial specificity of their cell-level maps
 - **Inference at cell type level**: Compute sender-receiver cell type interaction scores
 - **Spatial neighborhoods**: Analyze interactions in the context of spatial cell type neighborhoods
 - **Significance test**: the ligand is ranked by its specificity to the

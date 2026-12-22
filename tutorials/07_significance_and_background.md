@@ -1,69 +1,100 @@
-# Statistical significance: what the p-value tests, and how to get one
+# Statistical significance: what the p-value tests, and how to read it
 
 `runLARIS` ranks interactions by score whether or not you ask for
-p-values. This tutorial is about the p-value: what question it answers,
-how to compute one, and how to read the result honestly. All outputs
-were produced by exactly this code with LARIS v0.16.2 on the Slide-tags
-tonsil (Zenodo
-[10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)).
+p-values. From v0.17.0 the cell type analysis also tests the eligible
+rows by default, with the **weaker-partner test**, and nothing has to be
+prepared for it. This tutorial is about that test: what question it
+answers, how to read the result, what it returns on altered data and on
+random gene pairs, and how to run the earlier tests. All outputs come
+from LARIS v0.17.0 on the Slide-tags tonsil (Zenodo
+[10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)); the
+code blocks show the analysis steps, without the plotting.
 
-## 1. The two-line version
+## 1. The one-line version
 
 ```python
-bg = la.tl.prepareLRBackground(adata, lr_df, use_rep_spatial="X_spatial")
 laris_lr, res = la.tl.runLARIS(lr_data, adata,
                                use_rep="X_spatial",
                                use_rep_spatial="X_spatial",
-                               groupby="cell_type",
-                               background=bg)          # <- p-values
+                               groupby="cell_type")      # p-values included
+calls = res[res.in_family & (res.p_value_fdr < 0.05)]
 ```
 
-`prepareLRBackground` builds the reference the test compares against.
-It is a separate step because it is the expensive part and it is
-**reusable**: it depends only on the cells, the spatial graph and the
-gene set, so one background serves every `groupby`, every parameter
-sweep, and every re-run on the same object.
+The test needs no background, no seed and no `n_permutations`: it ranks
+genes rather than sampling them, so the same input always gives the same
+p-values. Its settings are fixed ([§6](#6-the-settings-are-fixed-and-the-floor)).
 
-## 2. What the p-value actually tests
+## 2. What the p-value tests
 
-For each (sender, receiver, ligand::receptor) row the question is:
+For each (sender A, receiver B, ligand L::receptor R) row the question
+is:
 
-> Is this ligand-receptor pair more strongly and specifically
-> co-organized between these two cell types than an
-> **expression-matched pair of genes** would be?
+> Is this pair more specific to A and B than random pairs of genes with
+> the same detection, mean and variance in the same data?
 
-The null is built by replacing the ligand with one of its
-mean/variance-matched genes and the receptor with one of its own —
-independently, so with 200 matched genes per side (the default for a
-database of this size, see [§4](#4-choosing-n_matched_genes)) there are
-**40,000 pseudo-pairs per real pair**. Each pseudo-pair is scored through the
-*whole* pipeline (its own spatial specificity, its own detection
-fractions, its own co-localization), and the p-value is the exact tail:
+It is answered in five steps:
 
-```
-p = (# pseudo-pairs scoring at least as high + 1) / (# pseudo-pairs + 1)
-```
+1. **Reference genes.** Every gene detected in at least 3 cells, minus
+   control features (negative-control probes, blank codewords): 25,282 of
+   the 25,583 genes here.
+2. **Matched genes.** Each ligand and receptor gets its `k` nearest
+   reference genes in detection rate, log mean and log variance
+   (standardised), half on each side of it, so that the set straddles the
+   gene (fewer when one side has too few genes, [§4](#4-reading-the-results)).
+   `k` is 2% of the reference genes, at least 20: 506 here.
+3. **Ranks.** `ligand_rank` is the share of L's matched set, L included,
+   whose cell type specificity to A (COSG, as in the score) is at least
+   L's: 1/507 means that L is the most specific gene of
+   its set. `receptor_rank` is the same for R in B.
+4. **The p-value**, for an eligible row of two different genes with a
+   positive score, is the square of the larger rank: the weaker partner
+   decides. It is an upper bound on the chance that a gene drawn at
+   random from L's matched set and one drawn independently from R's both
+   rank at least that high. The smallest possible p-value, for genes
+   with full matched sets, is 1/(k+1)² = 1/507² ≈ 3.9 × 10⁻⁶.
+5. **What is tested.** The eligible rows: pairs of cell types with at
+   least 3 cells in direct contact, and matched genes detected often
+   enough (`support` at least 0.01, [§4](#4-reading-the-results)).
+   Within each sender-receiver pair, Benjamini-Hochberg adjusts the
+   p-values of its tested interactions. A row whose score is 0 gets
+   p = 1.
 
-Three consequences worth internalising:
+**How to read a call** (`p_value_fdr < 0.05`): the pair is more specific
+to its two cell types than random pairs of expression-matched genes. In
+a called row of two different genes both ranks are small: with r calls
+among the m tested interactions of its sender-receiver pair (columns
+`family_calls` and `family_size`), each rank is below √(0.05 r / m).
 
-- **It is exact and deterministic.** No sampling, no seed, no
-  `n_permutations`. Re-running gives the same number.
-- **The floor is 1/40,001 ≈ 2.5e-5** here. A p-value equal to the
-  floor means "beat every pseudo-pair", not "p = 0".
-- **This is not a test of "is there any signal".** It is competitive:
-  against expression-matched chance. A highly expressed, broadly
-  co-expressed pair can score high and still be unremarkable *for its
-  expression level* — that is the intended behaviour.
+**What a call does not say:**
 
-So a **call**, a row with `p_value_fdr < 0.05`, is an interaction whose
-score exceeds that of expression-matched gene pairs in the same
-sender-receiver context, at an FDR of 5% within that context. Pairs of
-the two cell types' *marker genes* are part of that null: if C3 marks
-the sender and CR2 the receiver, other genes that mark the same two cell
-types with the same expression level are in it too. A call therefore
-certifies specificity beyond cell-type identity. What it cannot test is
-whether the two proteins bind - that comes from the database
-([§7](#7-what-the-database-contributes-measured)).
+- that each partner on its own is more specific than its matched genes.
+  The reference of the p-value is a pair in which each partner ranks
+  like a gene drawn at random from its own matched set, independently of
+  the other; beside a strongly specific partner an ordinary gene only
+  needs a rank below the square root of the cut-off. `ligand_rank` and `receptor_rank` show the
+  weaker partner; keeping the rows in which both are below a level of
+  your choice describes those rows, it is not a second test;
+- that the two proteins bind: the pairing comes from the database
+  ([§7](#7-what-the-database-contributes-measured));
+- that the two genes lie closer in space than their cell types explain.
+  Positions enter only through the contact rule and through the score,
+  which must be above 0, and the test does not compare subregions within
+  a cell type (a row whose sender and receiver are the same cell type
+  can still be called);
+- anything about the tissue as a whole: the adjustment is within one
+  sender-receiver pair ([§4](#4-reading-the-results)).
+
+A pair of one gene with itself (L = R) is compared with one matched set.
+Within one cell type its p-value is the gene's rank; between two cell
+types it is the share of the matched genes, the gene included, whose
+weaker side ranks at least as high as the gene's own weaker side, so
+such a row can be called with two middling ranks when no matched gene is
+high in both cell types. As for any row, a score of 0 gives p = 1. The
+tonsil table has no such pair.
+
+Because the matching is on detection, mean and variance, an abundant or
+widely detected gene is compared with other abundant, widely detected
+genes: abundance earns nothing by itself.
 
 ## 3. Running it, with real output
 
@@ -78,551 +109,424 @@ lr_df = lr_df[lr_df.ligand.isin(adata.var_names)
 
 lr_data = la.tl.prepareLRInteraction(adata, lr_df,
                                      use_rep_spatial="X_spatial")
-bg = la.tl.prepareLRBackground(adata, lr_df, use_rep_spatial="X_spatial")
-```
-
-```text
-  - pool grown 4,000 -> 4,279 genes so every LR gene has matched peers above it
-  - side repair: pool 4,279 -> 4,383 genes (k/2 detected peers on each side of every LR gene where the transcriptome has them)
-  - candidate pool: 4,383 genes (quantile grid over mean/variance)
-  - diffusing 5,091 genes through the 20-NN kernel graph...
-  - building spatial-specificity graph and Gram tables...
-  - done: 5,091 genes, support per pair up to 40,000 (floor 2.50e-05); 6 LR gene(s) with a truncated matched set
-```
-
-The background took about 20 seconds on this 5,695-cell
-dataset and is the one-time cost; keep it in memory (or `pickle` it) and
-reuse. The pool lines are the matching at work: the candidate pool
-is grown until every LR gene has 100 detected genes of lower and 100 of
-higher mean expression wherever the transcriptome has them, so that its
-matched set can straddle it. Six genes are at the very edge of the
-transcriptome and get a smaller, still symmetric set
-([§5](#5-reading-the-results-honestly)).
-
-![matched genes](images/tut07_matched_null.png)
-
-This is what "expression-matched" means, for one pair. C3 and CR2
-(stars) each receive 200 partners drawn from the candidate pool at the
-same place in mean/variance space - the tight clouds around each star,
-half below and half above it. Every one of the 40,000 pseudo-pairs for
-`C3::CR2` is one blue gene crossed with one orange gene, so the
-comparison controls for expression level and variability instead of
-pitting the pair against arbitrary genes.
-
-The right panel shows *one factor* of that null, spatial specificity. On
-it alone `C3::CR2` is unremarkable: 77% of its pseudo-pairs are
-at least as spatially specific. Its p-value is nevertheless the floor,
-2.5e-5, because the test scores the *whole* interaction - C3's
-specificity to marginal reticular cells, CR2's to follicular dendritic
-cells, their detection in both and the co-localization of the two cell
-types, together with the spatial factor - and no pseudo-pair matches
-all of them at once.
-
-Two things follow, and both matter when reading a result. Because the
-matching is per gene, a *highly expressed* ligand is judged against
-other highly expressed genes, so being abundant earns no significance
-by itself. And because the two sides are drawn independently, the null
-keeps each gene's own behaviour while destroying the pairing - which is
-exactly the alternative hypothesis being tested.
-
-```python
 laris_lr, res = la.tl.runLARIS(lr_data, adata,
                                use_rep="X_spatial",
                                use_rep_spatial="X_spatial",
-                               groupby="cell_type", background=bg,
-                               sort_by="p_value")
+                               groupby="cell_type", sort_by="p_value")
+```
 
+```text
+--- Step 5: the weaker-partner test ---
+  - Reference genes: 25,282; matched genes per gene: 506
+  - Calls (adjusted P < 0.05 within a sender-receiver pair): 249 in 35 of 194 tested pairs
+```
+
+(The printed report is abridged here; `res.attrs['laris_test']` holds
+all of it, [§4](#4-reading-the-results).)
+
+The whole run took 15 seconds on 4 threads, against 10 seconds with
+`calculate_pvalues=False`.
+
+![matched genes](images/tut07_matched_genes.png)
+
+This is what "expression-matched" means, for the row at the top of the
+table: CD23 (`FCER2`) from naive B cells to CD21 (`CR2`) on follicular
+dendritic cells. **Left**: each gene (star) gets 506 matched genes at the
+same place in detection and mean (the variance, the third matching
+variable, is not drawn). **Right**: the specificity of each set to the
+row's cell type. `FCER2` is the most specific gene of its set to naive B
+cells and `CR2` of its set to follicular dendritic cells, so both rank
+1/507 and p = (1/507)² ≈ 3.9 × 10⁻⁶, the smallest p-value the test can
+give. Most of `FCER2`'s matched genes have specificity 0 in naive B cells
+(463 of 506): COSG gives 0 to genes below the detection gate or not
+specific to the cell type.
+
+```python
 res.head(8)[["sender", "receiver", "interaction_name", "interaction_score",
              "p_value", "p_value_fdr", "ligand_rank", "receptor_rank"]]
 ```
 
 ```text
-  sender receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
-     MRC    T_CD4      CCL21::CCR7           0.162108 0.000025     0.008200     0.005000       0.004975
- B_naive FDC_LZDZ       FCER2::CR2           0.093707 0.000025     0.004950     0.004975       0.009950
-FDC_LZDZ FDC_LZDZ      NRG1::ITGB4           0.070705 0.000025     0.011075     0.070000       0.004975
-FDC_LZDZ FDC_LZDZ     LAMA3::ITGB4           0.035266 0.000025     0.011075     0.095000       0.004975
-B_memory      mDC   SEMA7A::PLXNC1           0.113100 0.000025     0.005025     0.004975       0.004975
-B_memory    T_CD8    COL4A3::ITGA1           0.041447 0.000025     0.004075     0.005000       0.015000
-     MRC FDC_LZDZ          C3::CR2           0.037508 0.000025     0.012075     0.004975       0.004975
-     MRC      MRC     EFNA5::EPHA3           0.005977 0.000025     0.013150     0.009950       0.004975
+  sender     receiver interaction_name  interaction_score  p_value  p_value_fdr  ligand_rank  receptor_rank
+ B_naive     FDC_LZDZ       FCER2::CR2           0.016418 0.000004     0.000778     0.001972       0.001972
+FDC_LZDZ          pDC     EFNB2::EPHB1           0.038166 0.000035     0.020132     0.001972       0.005917
+ B_naive          MRC     FCER2::ITGAV           0.002272 0.000035     0.007353     0.001972       0.005917
+B_memory          MRC    COL4A3::ITGAV           0.002260 0.000035     0.003478     0.005917       0.005917
+  plasma T_double_neg      BMP6::ACVR1           0.002178 0.000035     0.011484     0.003945       0.005917
+     MRC          MRC    COL1A1::ITGAV           0.001226 0.000035     0.019257     0.001972       0.005917
+B_memory          MRC       TNR::ITGAV           0.001097 0.000035     0.003478     0.003945       0.005917
+B_memory          MRC    COL4A4::ITGAV           0.000809 0.000035     0.003478     0.005917       0.005917
 ```
 
-With `sort_by="p_value"` the results come **ordered by p-value, ties by
-score**, so the head of the table is the strongest evidence; the
-default, `sort_by="interaction_score"`, ranks by strength. 48
-interactions pass FDR < 0.05 (43 distinct LR pairs), 131 the second tier
-FDR < 0.10, and 8 FDR < 0.01. CCL19 and CCL21 from marginal reticular
-cells to CCR7-expressing CD4 T cells is the chemokine axis that
-positions T cells in the T zone. `C3::CR2` from marginal reticular cells
-to follicular dendritic cells is the germinal-centre antigen-trapping
-axis (FDR 0.012), and `PDCD1LG2::PDCD1` from macrophages to follicular
-helper T cells is the PD-1 checkpoint (FDR 0.018). None was supplied as
-prior knowledge.
+With `sort_by="p_value"` the tested rows come first, ordered by p-value,
+ties by score; the default, `sort_by="interaction_score"`, ranks by
+score. The rows after the first tie at (3/507)² ≈ 3.5 × 10⁻⁵: their
+weaker partner ranks third in its set. The same p-value gives different
+adjusted p-values in different sender-receiver pairs (below).
 
-**`ligand_rank` and `receptor_rank` say which partner carries a call.**
-`ligand_rank` is the observed pair's rank among the ligand's matched
-genes, each paired with the *observed* receptor: (1 + number of those
-pairs scoring at least as high) / (1 + number of valid pairs), so
-1/201 ≈ 0.005 means the ligand beats all of its peers given its
-partner. `receptor_rank` is the same from the receptor's side. They
-are descriptive, with a resolution of 1/(k + 1), not tests. Of the
-48 calls, 40 rank within the top 5% on both sides; 8
-lean on one partner:
+249 interactions pass FDR < 0.05 (176 distinct LR pairs), in 35 of the
+194 sender-receiver pairs in contact; 811 pass the second tier, FDR <
+0.10, and 11 pass 0.01.
 
-```text
-  sender            receiver interaction_name  p_value_fdr  ligand_rank  receptor_rank
-FDC_LZDZ            FDC_LZDZ      NRG1::ITGB4       0.0111       0.0700         0.0050
-FDC_LZDZ            FDC_LZDZ     LAMA3::ITGB4       0.0111       0.0950         0.0050
-FDC_LZDZ        T_double_neg     COL9A2::CD44       0.0474       0.0050         0.1095
-FDC_LZDZ            FDC_LZDZ     LAMB1::ITGB4       0.0443       0.0547         0.0050
- B_naive T_follicular_helper     FCER2::ITGAV       0.0345       0.0050         0.0846
- B_naive T_follicular_helper     FCER2::ITGB2       0.0345       0.0050         0.0995
-```
-
-`NRG1::ITGB4` within follicular dendritic cells is carried by ITGB4: 7%
-of NRG1's peers, paired with ITGB4, score at least as high, while none of
-ITGB4's peers does when paired with NRG1. The ranks make such a lean
-visible without a second test.
+**The ranks of the calls.** In 77 of the 249 calls both ranks are at most
+0.02. The weaker partner's rank has a median of 0.028 and a largest
+value of 0.071, where the bound of [§2](#2-what-the-p-value-tests) puts
+it: `LAMA5::CD44` from marginal reticular cells to memory B cells
+(adjusted p 0.049) has ranks 0.071 and 0.069 in a sender-receiver pair
+with 41 calls among 399 tested interactions, and √(0.05 × 41/399) =
+0.072. In 53 of the 249 calls the weaker partner ranks outside the top
+5% of its matched set (rank above 0.05): a call is a statement about the
+pair, not about each partner.
 
 ![p-values](images/tut07_pvalues.png)
 
-**Left**: every p-value is an exact tail count, so the distribution
-stops at the floor and nothing lies below it; the spike at 1 is the
-interactions that score zero or whose null is too thin to test.
-**Right**: the same raw p-value maps to different FDRs, because
-Benjamini-Hochberg runs *within* each sender-receiver pair - a p-value at
-the floor in a pair with few tested interactions clears a stricter
-threshold than the same p-value in a crowded one.
+**Left**: the p-values of the 63,116 tested interactions. 54,763 of them
+score 0 and get p = 1, the spike on the right; of the 8,353 with a
+positive score, 3,307 have p ≤ 0.05. **Right**: the same p-value maps to
+different adjusted p-values, because Benjamini-Hochberg runs within each
+sender-receiver pair: a row clears the cut more easily in a pair with
+fewer tested interactions or with more small p-values.
 
-## 4. Choosing `n_matched_genes`
+## 4. Reading the results
 
-This is the only parameter most users need to think about, and it sets
-the resolution of the test:
+The columns of the test:
 
-| `n_matched_genes` | pseudo-pairs per real pair | p-value floor |
-|---|---|---|
-| 30 | 900 | 1.1e-3 |
-| 100 | 10,000 | 1.0e-4 |
-| 200 | 40,000 | 2.5e-5 |
+| column | meaning |
+|---|---|
+| `ligand_rank`, `receptor_rank` | each gene's specificity rank among its matched genes (1/507 is first) |
+| `support` | the share of matched gene pairs with positive specificity in the two cell types |
+| `in_family` | the row is tested: it enters its sender-receiver pair's adjustment |
+| `p_value_fdr` | Benjamini-Hochberg within the sender-receiver pair; NaN for a row that is not tested |
+| `family_size`, `family_calls` | the tested interactions and the calls of the row's sender-receiver pair |
+| `test_status` | what happened to the row (below) |
+| `pair_breadth` | the share of the sender-receiver pairs in contact in which the LR pair is called |
 
-**The default, `'auto'`, sizes it to your database.** Within a
-sender-receiver pair of `m` tested interactions, Benjamini-Hochberg calls
-a single strong interaction only if its p-value is at most `0.05 / m`, so
-the floor must be below that: `k**2 >= 20 m`. `'auto'` takes
-`k = ceil(sqrt(n_pairs / 0.05))`, clipped to 100-200 and to the candidate
-pool: 200 for databases of 2,000 or more pairs (this one has 1,985;
-sender-receiver pairs here test about 300 interactions each), 125 for a
-777-pair database. At `k = 100` (floor 1.0e-4) a single perfect
-interaction cannot be called in a sender-receiver pair that tests more
-than 500 interactions.
+`test_status` on this tonsil:
 
-The cost of a larger `k` is in the assembly, not the background build,
-since the null of each row has `k**2` entries. Matching quality degrades
-slowly in gene space (the 200th-nearest gene by mean/variance is still a
-close match; the 200th-nearest *pair* would not be).
-
-![n_matched_genes](images/tut07_n_matched.png)
-
-Measured on the tonsil data, with the default support floor of `2k`
-non-zero pseudo-pairs (see [§5](#5-reading-the-results-honestly)), this is
-what the parameter does and does not change:
-
-| `n_matched_genes` | floor | FDR < 0.05 | FDR < 0.01 | FDR < 0.10 |
-|---|---|---|---|---|
-| 10 | 9.9e-3 | 17 | 0 | 95 |
-| 30 | 1.1e-3 | 54 | 0 | 125 |
-| 100 | 1.0e-4 | 38 | 4 | 119 |
-| 150 | 4.4e-5 | 36 | 7 | 105 |
-| **200 (`'auto'` here)** | **2.5e-5** | **48** | **8** | **131** |
-| 300 | 1.1e-5 | 50 | 9 | 184 |
-
-At `k = 10` the floor is 1/101, so **a single interaction can never be
-called**: Benjamini-Hochberg would need its p-value to be at most
-0.05/m. Calls appear only where a fifth or more of a sender-receiver
-pair's tested interactions sit at the floor together (17 at FDR < 0.05
-here) - arithmetic about ties, not resolution. The strict column shows
-the resolution directly: FDR < 0.01 needs a floor well below 0.01/m, and
-its calls rise with `k`, from 0 at `k = 30` to 8 at `k = 200` and 9 at
-`k = 300`. The FDR < 0.05 column moves between 36 and 54 from `k = 30`
-on, and it is not monotone: each `k` is a different null (wider matched
-sets, more non-zero pseudo-pairs, a different support floor and so a
-different set of tested interactions), and the FDR guarantee holds at
-every one of them. Most calls sit close to the 0.05 cut, and calls that
-share a sender-receiver pair tend to pass or fail Benjamini-Hochberg
-together as `k` changes the null. This knob sets the *resolution* of the
-p-value, and it has to be reported.
-
-`n_pool` (default 4,000) sets how many genes the matched sets are drawn
-from. The Gram tables are quadratic in the pool, so this is the memory
-and build-time dial; the default is a good balance and covers the
-mean/variance space on a quantile grid.
-
-### Cost at scale
-
-The pool is *augmented* with every covered database gene and repaired
-so that every LR gene has detected peers on both sides, so the table
-dimension is roughly `n_pool` plus the number of LR genes present. That
-is why an object with more genes costs more at the same `n_pool`, and why
-halving `n_pool` helps so much - the tables are quadratic in it. Build times measured on a quiet host (8 threads, `LARIS_NUM_THREADS=8`):
-
-| object | genes | `n_pool` | table genes | build (v0.16.1) |
-|---|---|---|---|---|
-| tonsil, 5,695 cells | 25,583 | 4,000 | 5,091 | 53 s |
-| Xenium Prime 5K, 109,709 cells | 5,006 | 2,000 | 2,559 | 145 s |
-| Visium HD, 68,616 bins | 19,059 | 2,000 | 3,552 | 226 s |
-| Stereo-seq, 121,767 cell bins | 28,204 | 2,000 | 3,656 | 6.1 min |
-
-The tables are built in one pass over the cells, so the build grows
-linearly with the number of cells and quadratically with the number of
-table genes.
-
-One practical warning: on a machine under memory pressure from other
-jobs, the same call can take several times longer while the CPU looks
-idle. A tonsil background measured at 1,485 s on a loaded node and 203 s
-on the same node once quiet. If a build seems inexplicably slow, check
-the machine before the code.
-
-## 5. Reading the results honestly
-
-**Use the FDR column, not the raw p.** `p_value_fdr` is
-Benjamini-Hochberg *within each sender-receiver pair*, because that is
-the unit a result is reported in ("cell type A signals to cell type B
-via L::R"). Different cell-type pairs have different specificity
-profiles, so per-pair correction keeps each pair's threshold driven by
-its own p-value distribution. The adjustment controls the FDR *within*
-each sender-receiver pair, which is how a result is read; there is no
-tissue-wide FDR column.
-
-**Two tiers.** `p_value_fdr < 0.05` are the calls; `< 0.10` is a useful
-second tier, as long as it is labelled as such. On this tonsil the
-second tier adds 83 interactions; random gene pairs scored the
-same way get 1 call at 0.05 and 2 at 0.10
-([§6](#the-control-that-does-apply)).
-
-**Which interactions enter the correction is decided by the null, never
-by the result.** An interaction is tested, that is, enters its pair's
-Benjamini-Hochberg adjustment, when at least
-`2k` of its pseudo-pairs score above zero (`null_support >= 400` at
-`k = 200`; `runLARIS(min_null_support='auto')`). Rows below that get
-`p_value = 1` and `p_value_fdr = 1`. Two reasons:
-
-- *The tested set must not be chosen by the observed score.* The p-value
-  counts the pseudo-pairs that score zero too, so testing only
-  interactions that scored above zero, as versions before 0.15.0 did,
-  inflates the FDR: in a simulation where every interaction is null, a
-  third to two thirds of the sender-receiver pairs then produce a false
-  call. The support floor is a property of the null, fixed in advance,
-  so it keeps the FDR valid.
-- *Below `2k`, the test stops measuring strength.* The cell-type factors
-  of the score are zero for genes detected in fewer than 10% of a group's
-  cells, so in a sender-receiver pair where few matched genes pass that
-  gate, the non-zero part of the null can come from a single matched
-  gene's row or column of the `k x k` cross, and a tiny observed score
-  beats an otherwise all-zero null. On this tonsil, without the floor
-  (`min_null_support=0`), 84 interactions pass FDR < 0.05;
-  55 of them come from rows with fewer than 400 non-zero
-  pseudo-pairs (median 49), with a median score of
-  0.0003 against 0.015 for the rest. Those are
-  calls about clearing the detection gate, not about the interaction.
-
-Here 54,990 of the 389,060 rows are tested; 72,610 rows have a thin null
-(1 to 399 non-zero pseudo-pairs), only 419 of them with a positive
-score. Pass `min_null_support=0` to test every row whose null is not
-identically zero.
-
-**The test is calibrated, and here is the check.** On data with no
-structure to find - random counts, random coordinates, random labels -
-the test returns essentially nothing: on this tonsil, with every gene's
-counts permuted across cells, 1 of 389,060 interactions is called at FDR
-< 0.05, and among the tested interactions 0.8% of p-values fall at or
-below 0.05 (0.12% at or below 0.01): conservative. On data with a
-planted spatially coherent interaction it recovers it with a small
-p-value. Both are pinned in the test suite (`test_calibration_on_noise`,
-`test_power_on_planted_signal`), and that pair is the calibration
-control worth copying into your own. Note what is *not* on the list:
-shuffling labels, shuffling coordinates, and scoring a rewired database
-are none of them calibration checks -
-[§6](#6-why-a-label-or-coordinate-shuffle-is-not-the-null) and
-[§7](#7-what-the-database-contributes-measured) explain why.
-
-**The floor and the FDR interact.** In a group of `m` tested
-interactions where `k` reach the p-value floor, the smallest attainable
-FDR is `(m/k) x floor`. The `'auto'` choice of `n_matched_genes` keeps
-the isolated-hit bound below 0.05 for groups of up to about 2,000 tested
-interactions, and LARIS warns when a group exceeds it.
-
-**`p_value = 1.0` is meaningful**, not missing: it is what the test
-returns when the interaction scores zero, when its null is too thin to
-test (below the support floor), or when a gene has no matched set at all.
-
-**`null_size` is the row's number of pseudo-pairs**, `k**2` minus the
-database pairs that fall inside the cross, or fewer when a gene's
-matched set is truncated (below). The row's p-value floor is
-`1/(null_size + 1)`. Here it ranges from 1,600 to 40,000.
-
-**Check `edge_limited`.** It flags an interaction with a gene whose
-matched set is **truncated**: a gene so abundant (or so rare) that fewer
-than `k/2` detected genes lie above (or below) it in the whole dataset.
-Such a gene gets `t = min(k/2, genes below, genes above)` matched genes
-on *each* side - a smaller set that still straddles it - and its rows
-are tested like any other (`t = 0`, a gene detected in no cell, gives an
-empty null and `p = 1`). On this whole transcriptome that is 6 of 962 LR
-genes (HDC (8), PTPRC (20), CYP19A1 (40), CD74 (46), EREG (134), CXCL2
-(142)), in 3,332 rows, none of them a call. On a targeted panel of a few
-hundred genes it is common (57 of 399 LR genes on a 943-gene MERFISH
-colon panel), and the truncation is what keeps those rows calibrated:
-under a pure null 2.8% of their p-values fall at or below 0.05. Earlier
-versions filled the short side from the other side instead, which biased
-those nulls (2.9x nominal at 0.05 on a Visium HD pure null).
-
-**Check `null_matchability`.** It reports how saturated a pair's matched
-sets are: the fraction of matched genes whose expression lies below the
-real gene's. 0.5 is healthy. Values near 1.0 mean every matched gene is
-weaker, so every pseudo-pair is weaker than the real pair and the
-p-value overstates. The pool repair above prevents it; on this dataset
-every significant call has 0.5.
-
-**Check `pair_breadth`.** The fraction of sender-receiver combinations in
-which a pair is called. Genuine cell-type-specific results are narrow;
-here the maximum is 0.01. A pair called across more than about a
-quarter of the grid carries no cell-type information, however real its
-expression.
-
-**Check `null_support` before trusting a small p-value.** The null has
-up to `n_matched_genes ** 2` entries, but many of them score exactly zero
-because their matched genes are not co-detected in the two groups. A
-zero can never exceed a positive observed score, so it enlarges the
-denominator without adding resolution. `null_support` counts the
-pseudo-pairs that scored above zero, and it is the null's *effective*
-resolution: a row with `null_support = 400` reporting `p = 2.5e-5` is
-resolving its score against those 400. That is why testing starts at
-`2k`.
-
-## 6. Why a label or coordinate shuffle is not the null
-
-This is the most common way to mis-calibrate a LARIS run, so it is worth
-being precise about.
-
-Gene-set testing distinguishes two kinds of null hypothesis (Goeman &
-Bühlmann 2007):
-
-| | asks | calibrated by |
-|---|---|---|
-| **self-contained** | is this set associated with the phenotype at all? | **sample** permutation (shuffle labels) |
-| **competitive** | is this set more associated than comparable genes? | **gene** permutation |
-
-LARIS's p-value is **competitive**: the reference is 40,000
-expression-matched pseudo-pairs. Its null is therefore generated by
-permuting *gene identity*, and shuffling cell-type labels or spatial
-coordinates is the calibration procedure for the other kind of test.
-CellPhoneDB and CellChat shuffle labels precisely because their
-statistics are self-contained; the two schemes are not interchangeable.
-
-Concretely, if you shuffle labels, every group converges to the tissue
-average, so the cell-type factors in the score converge to the same
-constant for every gene — and a constant **cancels between the observed
-score and its null**. What remains is a comparison of spatial
-co-expression, which real database pairs win on merit because they are
-genuinely co-expressed genes. Measured on the Slide-tags tonsil:
-
-| tonsil | FDR < 0.05 | FDR < 0.01 | FDR < 0.10 |
+| `test_status` | rows | `p_value` | `p_value_fdr` |
 |---|---|---|---|
-| real labels | 48 | 8 | 131 |
-| labels shuffled | 8 | 2 | 12 |
-| coordinates shuffled | 36 | 7 | 204 |
+| `tested` | 8,353 | the test's | adjusted |
+| `score_zero` | 54,763 | 1 | adjusted (counts in m, cannot be called) |
+| `low_support` | 317,318 | the test's, for reading | NaN |
+| `no_contact` | 3,970 | 1 | NaN |
+| `no_reference` | 4,656 | 1 | NaN |
 
-The two controls behave very differently, and the difference is the
-point. Shuffling **labels** destroys the cell-type structure the score
-is built on, and the calls collapse - to 17% of the real-label count
-here, and from 88 to 0 on a Visium HD mouse brain. Shuffling
-**coordinates** lowers the count at FDR < 0.05 by a quarter (48 to 36)
-and raises it at FDR < 0.10 (131 to 204): intermingling the cell types
-removes the co-localization penalty that kept pairs of non-adjacent cell
-types down, and the comparison itself survives - because the null is
-rebuilt in the same shuffled world, so both the observed pair and its
-40,000 pseudo-pairs lose their spatial structure together and the
-comparison between them survives.
+**Which rows are tested does not depend on their scores.** A row enters
+its sender-receiver pair's adjustment when the two cell types have at
+least 3 cells in direct contact and its `support` is at least 0.01:
+below that, a comparison with matched genes would rest on too few
+informative pairs, since fewer than 1% of the matched gene pairs have a
+positive specificity in the two cell types. A row that scores 0 stays
+among the tested interactions with p = 1, so it counts in m but cannot
+be called. Of the 317,318 `low_support` rows, 363 have a positive score;
+their p-values are shown for reading, but they are not adjusted and
+cannot be calls.
 
-A coordinate shuffle is therefore not a failed sanity check; it is a
-competitive test doing exactly what it says. Neither shuffle is this
-test's null.
+**The adjustment is within one sender-receiver pair**, because that is
+the unit a result is reported in ("A → B is called for L::R"); there is
+no tissue-wide column. Every count of calls is therefore a count within
+sender-receiver pairs, and `family_size` and `family_calls` give each
+row's denominator and its pair's number of calls. On the shuffled and
+relocated tonsils of
+[§5](#5-runs-on-altered-data-and-on-random-gene-pairs), 1.5% to 6.7% of
+the sender-receiver pairs still held a call, so a tissue with many pairs
+can have some. One adjustment over all tested interactions of a tissue
+is a different analysis: one pooled Benjamini-Hochberg adjustment over
+the 63,116 tested interactions of this tonsil gave no calls (smallest
+adjusted p-value 0.183).
 
-**Two things this means in practice.** Do not read a coordinate shuffle
-as a failed sanity check. And do not compare *rescaled*
-`interaction_score` values across runs **directly**: scores are rescaled
-per run so the top-100 mean is 0.1, which makes the same numeric
-threshold a different bar in each. Cross-run comparison is supported, it
-just needs the factor divided out - every run records its own in
-`celltype_results.attrs['laris_scale_factor']` (and
-`lr_adata.uns['laris_scale_factor']`), so dividing each run's scores by
-its factor puts them back on a common scale. Passing `rescale=False`
-sets the factor to 1.0 and skips the step entirely.
+**The floor and the size of a sender-receiver pair.** One interaction
+alone at the floor is called in a pair of m tested interactions when
+m / 507² < 0.05, that is, in a pair of up to 12,852 tested interactions
+(for two different genes with full matched sets, no other small p-value
+in the pair, and adjusted p strictly below 0.05). Here they test 58 to
+1,100 (median 268), so every pair can call a single row; `res.attrs['laris_test']['single_row_floor']` reports
+this, and LARIS warns when a pair is too large.
 
-### The control that does apply
+**Genes outside the test.** Eight LR genes are detected in fewer than 3
+cells (`CYP19A1` and `HDC` in one, `EREG`, `FGF6`, `SLC6A5`, `IFNE`,
+`NECTIN4` and `GABRA2` in two), so they are not reference genes. They
+take part in 24 of the 1,985 LR pairs, whose rows are `no_reference`
+with p = 1 (or `no_contact`, which is checked first). Fourteen LR genes
+have a shorter matched set, because fewer than 253 reference genes lie
+on one side of them in the order of detection and mean; both sides are
+then cut to the smaller count, so the set still straddles the gene, and
+the floor of their rows is higher. `k` is also capped at the number of
+reference genes minus one, which matters only on very small panels.
 
-If neither shuffle is the null, what is? A dataset with **no structure to
-find**, and a gene set with **no pairing to find**:
+**`pair_breadth`** is the share of the 194 sender-receiver pairs in
+contact in which an LR pair is called. It is descriptive: here the
+broadest called LR pair, `F11R::ITGAL`, is called in 6 of the 194
+sender-receiver pairs (0.031), and at least half of the called LR pairs
+in only one (0.005). No value of `pair_breadth` has an established
+meaning as a cut-off.
 
-- **Noise returns nothing.** A random count matrix with random
-  coordinates and random labels yields **zero** interactions at
-  FDR < 0.05 (`tests/test_factorized_null.py::test_calibration_on_noise`);
-  the tonsil with every gene's counts permuted yields 1 call among
-  389,060 interactions.
-- **Planted signal is found.** A spatially coherent ligand blob in cell
-  type A next to a receptor blob in B is recovered with a small p-value
-  (`test_power_on_planted_signal`).
-- **Random gene pairs are rarely called.** 2,000 random pairs of genes
-  outside the database (detected in at least 20 cells), scored in the
-  real tissue with the real labels and their own background, give 1
-  call at FDR < 0.05 and 2 at FDR < 0.10, against 48 and 131
-  for the database.
+**The full report** of the test is in `res.attrs['laris_test']`: the
+number of reference genes and of matched genes per gene, the LR genes
+not tested, the truncated sets, the tested interactions, the calls, the
+floor check, the warnings, and the score's settings that differ from the
+test's.
 
-Those together are the calibration story: the test finds structure that
-is there and none that is not. If you want a control in your own suite,
-that set is the one to copy.
+## 5. Runs on altered data and on random gene pairs
 
-### What the decoy database is *not*
+Each run below is a full default run, either on the tonsil changed so
+that it holds no signal of the kind the test looks for (labels shuffled,
+expression relocated), or on random pairs of genes that are not in the
+database, which keep each gene's own specificity:
 
-`permuteLRPairs` rewires the database so that only the *pairing* changes.
-It is tempting to read that as a pass/fail control — every decoy pair is
-"wrong", so surely a calibrated run should return almost none of them.
+```python
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
 
-**It does not, and that is not a defect.** On the tonsil data a rewired
-database gets 19 calls at FDR < 0.05 where the real one gets 48 (2
-against 8 at FDR < 0.01). The reason is the subject of the next
-section: the p-value tests how a pair's expression is *arranged*, and a
-rewired pair of two genes with the same marker structure is arranged
-just as well. The decoy is therefore a **measurement of what the
-database contributes**, not a check that your run is calibrated — see
-[§7](#7-what-the-database-contributes-measured), which is where it
-belongs.
+KW = dict(use_rep="X_spatial", use_rep_spatial="X_spatial",
+          groupby="cell_type")
+
+# labels shuffled: both objects carry the shuffled labels
+rng = np.random.default_rng(0)
+shuf = adata.copy()
+shuf.obs["cell_type"] = pd.Categorical(
+    shuf.obs["cell_type"].to_numpy()[rng.permutation(shuf.n_obs)])
+lr_shuf = lr_data.copy()
+lr_shuf.obs["cell_type"] = shuf.obs["cell_type"].to_numpy()
+_, res_shuf = la.tl.runLARIS(lr_shuf, shuf, **KW)
+
+# 2,000 random pairs of genes that are not in the LR table
+nnz = np.asarray((adata.X != 0).sum(0)).ravel()
+lr_genes = set(lr_df.ligand) | set(lr_df.receptor)
+cand = np.array([g for g, n in zip(adata.var_names, nnz)
+                 if g not in lr_genes and n >= 20])
+rng = np.random.default_rng(0)
+pick = rng.choice(cand, 2000, replace=False)
+pairs = pd.DataFrame({
+    "ligand": np.repeat(pick[:1000], 2),
+    "receptor": np.concatenate([rng.permutation(pick[1000:]),
+                                rng.permutation(pick[1000:])]),
+}).drop_duplicates()
+lr_rand = la.tl.prepareLRInteraction(adata, pairs, use_rep_spatial="X_spatial")
+_, res_rand = la.tl.runLARIS(lr_rand, adata, **KW)
+
+# every gene's detections moved to random cells (values permuted too, unless
+# permute_values=False), coordinates drawn uniformly over the tissue,
+# labels shuffled
+def relocate(data, seed=0, permute_values=True):
+    rng = np.random.default_rng(seed)
+    vrng = np.random.default_rng([seed, 1])
+    out = data.copy()
+    X = sp.csc_matrix(out.X).copy()
+    for j in range(X.shape[1]):
+        s, e = X.indptr[j], X.indptr[j + 1]
+        if e > s:
+            X.indices[s:e] = np.sort(rng.choice(out.n_obs, e - s, replace=False,
+                                                shuffle=False))
+            if permute_values:
+                X.data[s:e] = X.data[s:e][vrng.permutation(e - s)]
+    out.X = X.tocsr()
+    xy = np.asarray(data.obsm["X_spatial"])
+    out.obsm["X_spatial"] = rng.uniform(xy.min(0), xy.max(0), size=xy.shape)
+    out.obs["cell_type"] = pd.Categorical(
+        out.obs["cell_type"].to_numpy()[rng.permutation(out.n_obs)])
+    return out
+
+kept = relocate(adata, 0, permute_values=False)     # values kept in place
+lr_kept = la.tl.prepareLRInteraction(kept, lr_df, use_rep_spatial="X_spatial")
+_, res_kept = la.tl.runLARIS(lr_kept, kept, **KW)
+for seed in (0, 1, 2):                               # values permuted too
+    perm = relocate(adata, seed)
+    lr_perm = la.tl.prepareLRInteraction(perm, lr_df, use_rep_spatial="X_spatial")
+    _, res_perm = la.tl.runLARIS(lr_perm, perm, **KW)
+```
+
+| data | FDR < 0.01 | FDR < 0.05 | FDR < 0.10 | sender-receiver pairs with a call |
+|---|---|---|---|---|
+| **the tonsil as it is** | **11** | **249** | **811** | **35 of 194 (18.0%)** |
+| labels shuffled | 0 | 3 | 21 | 3 of 196 (1.5%) |
+| 2,000 random gene pairs | 1 | 9 | 23 | 7 of 194 (3.6%) |
+| relocated, `permute_values=False` | 0 | 10 | 28 | 6 of 196 (3.1%) |
+| relocated and permuted, seed 0 | 1 | 15 | 24 | 13 of 196 (6.6%) |
+| relocated and permuted, seed 1 | 2 | 8 | 20 | 7 of 196 (3.6%) |
+| relocated and permuted, seed 2 | 2 | 13 | 28 | 13 of 195 (6.7%) |
+
+These are measurements, not pass/fail checks. The last column is the
+share of sender-receiver pairs with at least one call. When every
+interaction of a sender-receiver pair is null, its false discovery rate
+is its chance of at least one call, and 5% is the reference level of
+Benjamini-Hochberg under that procedure's assumptions; the shares
+observed across the pairs of one tissue do not establish that the level
+holds. On this tonsil the share is 1.5% to 6.7% across the six runs, and
+it moves by a few points between seeds of the same construction (3.6% to
+6.7% for the three permutations). Random gene pairs, like the rewired
+database pairs of [§7](#7-what-the-database-contributes-measured), can
+keep cell type specificity, so they are descriptive comparisons rather
+than data without signal. On 21 tissues that were not used to
+design the test, a tissue's share averaged over five seeds was 2.6% with
+the counts permuted (3.9% in the highest tissue), 1.7% with the labels
+shuffled (3.1%), 3.0% for random gene pairs on the 16
+whole-transcriptome tissues (4.5%), and 4.1% with labels clustered from
+permuted counts (10.9%). Single runs spread wider: with the counts
+permuted, the median run had 2.2% of its pairs with a call, the 95th
+percentile 6.2% and the largest 9.1%. Those checks ran without the rule
+that a called row needs a score above 0, which can only remove calls.
+The tonsil as it is has a call in 18.0% of its pairs.
+
+**Shuffling labels.** The test ranks each gene's specificity to a cell
+type; with shuffled labels no gene is specific to a cell type beyond
+chance, so this is one more altered dataset for it. Shuffle the labels
+of both objects, or before `prepareLRInteraction`: v0.17.0 refuses an LR object
+and an expression object whose labels disagree. (Up to v0.16.2 this page
+reported 8 calls with shuffled labels; that control shuffled the
+expression object only, and with the score of v0.16.2, which read the LR
+object's labels for one of its terms, it gave other numbers than a
+consistent shuffle.)
+
+**Random gene pairs** keep each gene's own specificity and pair it with
+another gene at random. The database's pairs are called far more often:
+249 calls in 35 sender-receiver pairs from the 1,985 LR pairs (1,961
+with both genes in the reference, 1,153 entering at least one
+adjustment, 176 with a call), against 9 calls in 7 sender-receiver pairs
+from the 2,000 random pairs (1,875 entering at least one
+adjustment). The difference reflects both the genes and their pairing;
+[§7](#7-what-the-database-contributes-measured) rewires the pairing and
+measures how the result changes. It is a measurement of the database on
+these data, and it does not certify any single call.
+
+## 6. The settings are fixed, and the floor
+
+The test has no parameter to tune: `k` is 2% of the reference genes (at
+least 20), the support floor 0.01, the contact rule 3 cells in direct
+contact on the 20-nearest-neighbour graph, and for the specificity a
+gene must be detected in at least three cells and at least 10% of the
+cells of that type. They are the settings the test
+was checked with on the 21 tissues above, and no argument of `runLARIS`
+changes them: when the score is computed with other neighbourhood,
+contact or detection settings, the test still uses its own and a
+warning says so. The score's settings still decide which rows score 0,
+and those rows get p = 1.
+
+`k` follows the number of reference genes, and with it the smallest
+p-value and the largest sender-receiver pair in which one interaction
+alone can be called:
+
+| reference genes | `k` | floor 1/(k+1)² | one row alone is called in a pair of up to |
+|---|---|---|---|
+| 300 | 20 | 2.3 × 10⁻³ | 22 tested interactions |
+| 1,000 | 20 | 2.3 × 10⁻³ | 22 |
+| 5,000 | 100 | 9.8 × 10⁻⁵ | 510 |
+| 18,000 | 360 | 7.7 × 10⁻⁶ | 6,516 |
+| 25,282 (this tonsil) | 506 | 3.9 × 10⁻⁶ | 12,852 |
+
+The last column assumes two different genes with full matched sets, no
+other small p-value in the pair, and adjusted p strictly below 0.05.
+
+On a targeted panel the floor is coarse: with up to about 1,000
+reference genes, one interaction alone can be called only in a
+sender-receiver pair of at most 22 tested interactions, and larger pairs
+need several small p-values together. Read `single_row_floor` in the
+report on such data.
 
 ## 7. What the database contributes, measured
 
 Everything above is about *arrangement*: whether a pair's expression is
 laid out specifically between two cell types. None of it tests the
-**pairing** — whether this ligand actually binds this receptor. That
-comes from the database, not from your data, and it is worth knowing how
-much of a result rests on it.
-
-The measurement is the one proteomics uses for the same problem: score a
-decoy database alongside the real one. `permuteLRPairs` rewires the
-database by repeated double-edge swaps, so every gene appears in exactly
-as many pairs as before and only the pairing changes.
+**pairing**, whether this ligand binds this receptor. That comes from the
+database, and a rewired database measures how the result changes when
+the pairing changes. `permuteLRPairs` rewires the database by repeated
+double-edge swaps, so every gene keeps its number of partners; dropping
+the rewired pairs that exist in the database then changes some genes'
+numbers of partners again:
 
 ```python
-q, decoy_res = la.tl.computeDecoyFDR(
-    adata, lr_df, res, background=bg,          # the SAME background
-    prepare_kwargs={"use_rep_spatial": "X_spatial"},
-    run_kwargs={"use_rep": "X_spatial", "use_rep_spatial": "X_spatial",
-                "groupby": "cell_type"})
-la.tl.decoyReport(res, decoy_res)
+for seed in (0, 1, 2):
+    decoy = la.tl.permuteLRPairs(lr_df, adata, random_seed=seed)
+    decoy = decoy[~decoy.is_real]      # drop rewired pairs that exist in the database
+    lr_decoy = la.tl.prepareLRInteraction(adata, decoy[["ligand", "receptor"]],
+                                          use_rep_spatial="X_spatial")
+    _, res_decoy = la.tl.runLARIS(lr_decoy, adata, **KW)
 ```
 
-```text
-==================================================================
-TARGET-DECOY REPORT — what the database contributes
-==================================================================
-  The p-value tests how the pair's expression is ARRANGED with respect
-  to the cell types. The PAIRING itself comes from the database, not
-  from the data. A rewired database scored the same way shows how much
-  of the result chance pairing alone reproduces here.
+| database | LR pairs | FDR < 0.01 | FDR < 0.05 | FDR < 0.10 | sender-receiver pairs with a call |
+|---|---|---|---|---|---|
+| **real** | **1,985** | **11** | **249** | **811** | **35** |
+| rewired, seed 0 | 1,855 (130 dropped) | 11 | 109 | 335 | 38 |
+| rewired, seed 1 | 1,876 (109 dropped) | 3 | 69 | 300 | 34 |
+| rewired, seed 2 | 1,865 (120 dropped) | 12 | 73 | 241 | 38 |
 
-  FDR < 0.05   real database      48 calls   |  rewired      19   |  estimated pairing-FDR 0.45
-  FDR < 0.01   real database       8 calls   |  rewired       2   |  estimated pairing-FDR 0.40
+A rewired database gets fewer calls than the real one, but far from
+none, in about as many sender-receiver pairs. That is expected from the
+question the test asks: two genes that mark two neighbouring cell types
+meet it whether or not they bind each other, so a rewired pair of two
+such genes can be called too. The rewired runs describe how sensitive
+the result is to this rewiring; they are not a null and not a check of a
+run, and the whole difference from the real database cannot be put down
+to the pairing, since the rewired tables are smaller and their
+sender-receiver pairs test other numbers of interactions. The limit is
+shared by expression-based cell-cell communication methods in general:
+use the p-value to rank interactions *from your database* and assign
+them to pairs of cell types, and cite the database for the interaction
+itself.
 
-  Best attainable pairing-FDR on this dataset: 0.459
-  Read as: of the calls at this threshold, roughly this fraction are
-  matched by a database whose pairings are random. High values do not
-  mean the interactions are absent - they mean the DATA cannot
-  distinguish this pairing from a comparable one, so the evidence for
-  the pairing rests on the database. See tutorial 07.
-==================================================================
-```
+`la.tl.computeDecoyFDR` runs a rewired database in one call, but always
+with the matched-gene test and the background you pass, so use it with a
+target run made with the same background ([§8](#8-the-earlier-tests)),
+not with the default test. It drops the rewired pairs that exist in the
+database after the run, so they still enter the decoy's adjustments,
+where the code above drops them before. `la.tl.decoyReport` summarises a
+target and a decoy result that you supply. On this tonsil, at FDR <
+0.05, the matched-gene test calls 27 interactions with the real database
+and 17 with the rewired one of `computeDecoyFDR` (its default seed, 0).
 
-The estimated pairing-FDR is 0.45 at FDR < 0.05 and 0.40 at FDR < 0.01:
-a database whose pairings are random reproduces two in five to nearly
-half of the calls, and that is the honest number. It does **not** mean the
-interactions are absent — `C3::CR2` between marginal reticular cells and
-follicular dendritic cells is real germinal-centre biology. It means the
-*data* cannot distinguish that pairing from a comparable one: C3 marks
-MRC, CR2 marks FDC, those cell types are adjacent, and a rewired pair of
-two genes with the same marker structure looks the same to any
-expression-based method. The evidence for the pairing is the database;
-the evidence for the arrangement is the p-value.
+## 8. The earlier tests
 
-This limit is shared by every expression-based cell-cell communication
-method. LARIS reports it rather than leaving it implicit. Practically:
-use the p-value to rank and localise interactions *from your database*,
-and cite the database for the interaction itself.
+`test=` (or `background=`) selects the test:
 
-One reusable note: the decoy run needs no second background. The
-rewiring preserves the exact gene multiset, so every matched set is
-identical and one `prepareLRBackground` serves both runs.
-
-## 8. Without a background
-
-`runLARIS(..., calculate_pvalues=True)` without `background=` still
-runs, using the older resampled-pair null, and returns what it always
-returned. It now warns that it does, because the two tests call
-different interactions: on the tonsil data of
-[tutorial 01](01_laris_slidetags_tonsil.md) the plain call gives 185
-calls at FDR < 0.05 and the matched-gene test 48, with 3 in common. The
-older null has a coarse support and should not be used for new work —
-see the v0.12.0 and v0.13.0 release notes.
-
-`background=` says which test you want:
-
-| `background=` | Test | Notes |
+| call | test | tonsil calls at FDR < 0.01 / 0.05 / 0.10 |
 |---|---|---|
-| an `LRBackground` (sections 1 to 3) | matched genes | Build it once with `prepareLRBackground` and reuse it |
-| `'auto'` | matched genes | `runLARIS` builds the background itself, from the LR pairs and the graph settings recorded on `lr_data` and the defaults of `prepareLRBackground`. Same result as the two-step call. It is rebuilt on every call (tonsil: about three minutes, against half a minute for the plain call), so do not use it in a loop |
-| `None` (the default) | older, sampled | Warns |
-| `'legacy'` | older, sampled | No warning: for scripts that need the old numbers |
+| default (`test='weaker-partner'`) | the weaker-partner test | 11 / 249 / 811 |
+| `background=bg`, or `test='matched-gene'` | the matched-gene test of v0.15 and v0.16, on the score of v0.17.0 | 3 / 27 / 138 |
+| `test='legacy'`, or `background='legacy'` | the sampled test of v0.14 and earlier | 0 / 48 / 817 |
 
-`res.attrs['laris_null']` records which null produced a table:
-`'matched-gene'`, `'legacy'`, or `'none'` when no P values were computed.
-A future major version will make `'auto'` the default.
+The tests ask different questions, so the counts are not a measure of
+power. The matched-gene test compares each interaction with pairs of
+expression-matched genes scored through the whole pipeline; it needs a
+background, built once with `prepareLRBackground` and reusable across
+`groupby` values and parameter sweeps on the same object (with
+`test='matched-gene'` and no background, `runLARIS` builds one on every
+call, which costs far more than the rest of the run). `background=None`
+runs the sampled test with a warning; `'legacy'` runs it without one.
+`res.attrs['laris_null']` records the test that produced a table:
+`'weaker-partner'`, `'matched-gene'`, `'legacy'`, or `'none'` without
+p-values.
 
-On a targeted gene panel the matched-gene null has few genes to draw
-from. `'auto'` warns when fewer than five times `n_matched_genes` genes
-outside the LR database are available; whichever way the background
-was built, check `null_size`, `null_support` and `edge_limited`
-([§5](#5-reading-the-results-honestly)) before relying on the P values.
+**Reproducing v0.16.2.** The score of v0.16.2 and its test together:
 
-If you only need a ranking, `calculate_pvalues=False` skips the whole
-question and is much faster.
+```python
+bg = la.tl.prepareLRBackground(adata, lr_df, use_rep_spatial="X_spatial")
+_, res_v0162 = la.tl.runLARIS(lr_data, adata, background=bg,
+                              spatial_weight=3, abundance_weight=1,
+                              min_contact_cells=0, **KW)
+```
+
+On the same input and labels, this gives the 8 / 48 / 131 calls of
+v0.16.2. The matched-gene test's
+own columns (`null_size`, `null_support`, `edge_limited`,
+`null_matchability`) and its parameters (`n_matched_genes`, `n_pool`,
+`min_null_support`) are described in the docstrings of
+`prepareLRBackground` and `runLARIS`.
+
+If you only need a ranking, `calculate_pvalues=False` skips the test.
 
 ## Notes
 
-- **Reuse**: `bg` is independent of `groupby`, `mu` and
-  `spatial_weight`. Building it once and passing it to several
-  `runLARIS` calls (different cell-type annotations, parameter sweeps)
-  is the intended pattern.
-- **Cytome**: `prepareLRBackground` accepts a `.cytome` path or open
-  dataset, and streams the gene statistics rather than loading the full
-  matrix ([tutorial 04](04_cytome_guide.md)).
-- **Sections**: pass the same `section_key` you pass to
-  `prepareLRInteraction`, so the background's graphs respect the same
-  section boundaries.
-- **Matching settings**: the background's spatial-specificity graph
-  (`use_rep_gsp`, `n_nearest_neighbors_gsp`, `sigma_gsp`, `section_key`)
-  must be the one `runLARIS` builds (`use_rep`, `n_nearest_neighbors`,
-  `sigma`, `section_key`); `runLARIS` checks this and raises otherwise.
-  It also scores every observed interaction through the background's
-  tables and raises if that disagrees with its own score, which catches
-  a background built from different data or diffusion settings.
-- **Matching method**: `matching='balanced'` (the default) is the only
-  method that straddles the gene; `matching='knn'` is deprecated, and a
-  background built before v0.15.0 (without the edge repair) triggers a
-  warning in `runLARIS` - rebuild it.
-- **Speed**: wheels ship compiled Rust kernels used automatically. Set
-  `LARIS_NO_RUST=1` to force the pure-NumPy path; it gives the same
-  p-values and partner ranks except, rarely, one step of their lattice
-  where two scores tie (its float32 sums run in a different order).
-- **Reproducibility across machines**: results are bitwise reproducible
-  on one platform. Across platforms (Linux x86 and macOS arm64) per-gene
-  statistics can differ in the last bits, which can swap two nearly tied
-  genes in a matched set and move a borderline call, as a change of `k`
-  does.
+- **Cytome**: the weaker-partner test reads the whole expression matrix,
+  so a cytome source is read into memory for it, and
+  `cosg_backend='stream'` raises an error. `calculate_pvalues=False`, or
+  the matched-gene test, keeps the data on disk
+  ([tutorial 04](04_cytome_guide.md)).
+- **Sections**: with `section_key`, the contact graph is built within
+  each section.
+- **Input checks**: non-finite expression values, and a sparse matrix
+  that stores an entry twice, raise an error at the start of the run.
+- **Reproducibility across machines**: on one platform the results are
+  identical from run to run. Across platforms the per-gene statistics can differ
+  in the last bits, which can swap two nearly tied genes in a matched set
+  and move a borderline call.

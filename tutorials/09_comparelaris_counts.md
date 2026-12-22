@@ -7,23 +7,27 @@ complements score-level `compareLARIS` ([tutorial 02](02_comparelaris_visium_mi.
 [tutorial 03](03_comparelaris_matched_merfish_gut.md)) whenever raw counts
 are available, solving three practical problems at once:
 
-1. **Exact depth and composition invariance.** Spatial co-expression counts
-   and exact multinomial exposures scale together under binomial capture
-   thinning, and all-pairs robust non-LR normalization (`normFactors="rTMM"`)
-   cancels non-LR composition shifts without letting large LR pathway shifts
-   normalize themselves away.
+1. **Depth and composition.** Under binomial thinning of the counts, the
+   spatial co-expression counts and their exposures scale together in
+   expectation, and the robust normalization on non-LR genes
+   (`normFactors="rTMM"`) is designed to absorb composition shifts in
+   those genes without letting large LR shifts normalize themselves
+   away.
 2. **Total (`U`) vs. niche-matched (`M`) estimands on one `log2fc` scale.**
-   In tissues undergoing major remodeling, total signaling (`U`) combines
-   changes in cell-type abundance with intrinsic reprogramming. Matching
-   across shared spatial niche strata (`M`) holds tissue composition fixed
-   and puts both estimands on the same `log2fc_shrunk` axis.
+   In tissues undergoing major remodeling, the total rate (`U`) combines
+   changes in cell-type abundance with changes within cell types. `M`
+   standardises rates over shared spatial neighbourhood strata, adjusting
+   for the composition those strata measure, and both estimands are on
+   the same `log2fc_shrunk` axis.
 3. **Flexible experimental designs.** Arbitrary linear model covariates
    (`covariates=["patient"]`, `covariates=["slide"]`, batch, sex), paired
    patient cohorts, sub-slide regions or lesions (`regionKey`), and
    annotation-free cohorts (`groupby=None`) all work out of the box.
 
-All outputs and figures below were produced by exactly this code with
-**LARIS v0.16.1**.
+All outputs and figures below come from **LARIS v0.17.0** runs of the
+steps shown. Its four result tables were compared with the saved v0.16.0
+tables of the manuscript's colitis figure: the same calls in all four,
+and raw p-values within 2.4 × 10⁻¹¹.
 
 **Data:** Cadinu et al. (*Cell*, 2024), *Charting the cellular biogeography
 in colitis reveals fibroblast trajectories and coordinated spatial
@@ -68,10 +72,10 @@ mean per-animal composition:
   Fibroblast: 16.53% (Healthy) -> 24.38% (DSS9)
 ```
 
-Because immune cells more than triple while epithelium drops by half in
-DSS9 colitis, a total-tissue comparison (`U`) mixes composition remodeling
-with cell-intrinsic signaling changes. Running `estimand="both"` separates
-the two in one call.
+The mean immune fraction rose from 7.80% to 26.46%. `estimand="both"`
+reports the total-tissue rate and a rate standardised over neighbourhood
+composition. Neither estimate identifies a cell-intrinsic signalling
+change.
 
 ## 2. Run total (`U`) and niche-matched (`M`) differential testing
 
@@ -111,7 +115,7 @@ Matched (M): LR 776 tested -> 229 calls at FDR < 0.05 (62 up, 167 down)
 ```
 
 On this 900k-cell cohort, the full `estimand="both", level="both"` run
-completed in ~5.6 minutes on 4 threads.
+completed in about 5.5 minutes on 4 threads.
 
 ## 3. Volcano plots for `U` and `M`
 
@@ -179,27 +183,29 @@ interaction_name  log2fc_shrunk    pvalue  pvalue_unmoderated  pvalue_fdr
       Cd86::Cd28        -1.6547  9.51e-05            7.11e-04      0.0113
 ```
 
-## 4. Separate composition-driven (`U`-only) from masked-intrinsic (`M`-only) changes
+## 4. Comparing the total (`U`) and niche-matched (`M`) results
 
-Because `U` and `M` share the exact same log2 rate scale, plotting
-`log2fc_shrunk` of `M` against `U` cleanly partitions the 776 tested LR
-pairs into three biological regimes:
+At adjusted P < 0.05, 125 of the 776 LR pairs crossed the threshold in
+both analyses, 25 in `U` alone and 104 in `M` alone; 522 crossed it in
+neither. `U` uses the tissue-wide rate; `M` standardises rates over shared
+neighbourhood strata. Comparing the two estimates shows how the result
+changes with this standardisation. No test of `U` minus `M` is made here,
+and a difference in call status alone cannot establish a difference in
+effect size or identify its cause.
 
-- **Concordant (`U` and `M`, 125 pairs, 125/125 same direction):** strong
-  inflammatory activation (`Il1b::Il1r1`, `Cxcl1::Cxcr2`, `Cxcl5::Ackr1`)
-  and epithelial/basement-membrane loss (`Il15::Il15ra`, `Col4a6::Itga1`)
-  that persist even within matched spatial niches.
-- **`U`-only (composition-driven, 25 pairs):** interactions amplified by
-  the >3x immune expansion in DSS9 that attenuate roughly by half once
-  niche composition is matched (e.g. `C3::Itgam`: `U = +2.82`, FDR `0.022`
-  vs. `M = +1.30`, FDR `0.065`; `Il2::Il2rb`: `U = +2.02`, FDR `0.022` vs.
+- **Called in both (125 pairs, all 125 with the same sign):** among them
+  inflammatory pairs higher in DSS9 (`Il1b::Il1r1`, `Cxcl1::Cxcr2`,
+  `Cxcl5::Ackr1`) and epithelial and basement-membrane pairs lower
+  (`Il15::Il15ra`, `Col4a6::Itga1`).
+- **Called in `U` only (25 pairs; 20 higher in DSS9, 5 lower; 24 with the
+  same sign in `M`):** for example `C3::Itgam` (`U = +2.82`, FDR `0.022`;
+  `M = +1.30`, FDR `0.065`) and `Il2::Il2rb` (`U = +2.02`, FDR `0.022`;
   `M = +1.05`, FDR `0.099`).
-- **`M`-only (masked-intrinsic, 104 pairs):** interactions whose intrinsic
-  drop within immune/stromal niches is masked in total tissue by immune
-  infiltration (e.g. `Cd86::Cd28`: `U = -0.57`, FDR `0.527` vs. `M = -1.65`,
-  FDR `0.011`; `Icosl::Cd28`: `U = -0.29`, FDR `0.759` vs. `M = -1.50`,
-  FDR `0.016`; `Icam1::Itgax`: `U = +0.04`, FDR `0.956` vs. `M = -1.50`,
-  FDR `0.018`).
+- **Called in `M` only (104 pairs; 14 higher in DSS9, 90 lower; 102 with
+  the same sign in `U`):** for example `Cd86::Cd28` (`U = -0.57`, FDR
+  `0.527`; `M = -1.65`, FDR `0.011`), `Icosl::Cd28` (`U = -0.29`, FDR
+  `0.759`; `M = -1.50`, FDR `0.016`) and `Icam1::Itgax` (`U = +0.04`, FDR
+  `0.956`; `M = -1.50`, FDR `0.018`).
 
 ![U vs M scatter](images/tut09_u_vs_m_scatter.png)
 
@@ -362,14 +368,21 @@ lr_lesion, _ = la.tl.compareLARISCounts(
 
 | Situation | Recommended function | Why |
 |---|---|---|
-| Raw integer UMI / transcript counts available (`.X` or `.layers`) | `la.tl.compareLARISCounts` | Exact depth equivariance, non-LR `rTMM`, calibrated mixture-EB QL-NB testing |
+| Raw integer UMI / transcript counts available (`.X` or `.layers`) | `la.tl.compareLARISCounts` | Depth handled through count exposures, non-LR `rTMM`, mixture-EB QL-NB testing |
 | Paired patients, slide blocking, or batch/sex covariates | `la.tl.compareLARISCounts` | Native GLM `covariates=[...]` and `contrast=...` |
-| Separating total (`U`) vs. niche-matched (`M`) changes on one scale | `la.tl.compareLARISCounts(..., estimand="both")` | Both `U` and `M` share the exact `log2fc_shrunk` count-rate scale |
+| Comparing total (`U`) and niche-matched (`M`) changes on one scale | `la.tl.compareLARISCounts(..., estimand="both")` | `U` and `M` share one `log2fc_shrunk` count-rate scale |
 | Sub-slide lesions or ROIs on shared slides | `la.tl.compareLARISCounts(..., regionKey=...)` | Native `regionKey` support with `regionWeights="full_slide"` or `"restricted"` |
 | Only pre-computed `runLARIS` score tables or normalized matrices available | `la.tl.compareLARIS` ([tutorials 02](02_comparelaris_visium_mi.md), [03](03_comparelaris_matched_merfish_gut.md)) | Operates directly on `runLARIS` tables or cell-level LR scores without raw counts |
 
 ## Notes
 
+- **Power with few subjects:** with about three subjects per group in
+  heterogeneous tissue, power is limited. When six colitis
+  animals were split into two groups of three and a two-fold change was
+  planted in 20 ligands, both estimands ranked the planted pairs at the
+  top, and neither reached FDR 5%. At this sample size, read an empty
+  call list as inconclusive, and look at the effect sizes
+  (`log2fc_shrunk`) and their ranks.
 - **Large between-arm depth differences on sparse, spatially confined
   genes:** the default `divisorMode="adaptive"` tracks local quadratic
   Poisson variance closely across realistic depth ratios, while extreme

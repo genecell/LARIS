@@ -14,7 +14,7 @@ Data location (checked in order):
     2. Default: tests/data/ relative to the repo root
 
 Set the environment variable to point at your local copy, e.g.:
-    export LARIS_TEST_DATA=/data1/mdai/Result/single-cell/Methods/LARIS/tutorial
+    export LARIS_TEST_DATA=/path/to/laris_tutorial_data
 
 If the file is absent the entire module is skipped.
 """

@@ -5,9 +5,10 @@ single-file, SQLite-backed format from the PIASO ecosystem) anywhere an
 expression AnnData is expected, and for large data the whole pipeline can
 stay on disk: scores are computed in blocks and written to an **LR
 cytome** rather than materialised in memory. Install with
-`pip install laris[cytome]`. All outputs below were produced by exactly
-this code (tonsil data, LARIS v0.16.2; the costs in section 6 were
-measured with v0.16.1, and v0.16.2 does not change them).
+`pip install laris[cytome]`. All outputs below come from LARIS v0.17.0
+runs of the steps shown (tonsil data; the costs in section 6 were
+measured with v0.16.1, and `prepareLRInteraction` computes the same
+scores in v0.17.0).
 
 ## 1. Convert once
 
@@ -61,14 +62,43 @@ memory for the AnnData path too.
 
 ## 3. Run LARIS from the files
 
-The matched-gene background for the p-values (see
-[tutorial 07](07_significance_and_background.md)) takes the path too. It
-streams the per-gene statistics in one pass over the file and then loads
-only the genes its tables need (the candidate pool and the LR genes):
+Both arguments of `runLARIS` accept paths. The default test, the
+weaker-partner test ([tutorial 07](07_significance_and_background.md)),
+ranks every gene of the data by its specificity to each cell type, so it
+needs the whole expression matrix: with a cytome source, `runLARIS`
+reads the file into memory for it and says so.
+
+```python
+laris_lr, res = la.tl.runLARIS(
+    lr_path, data="tonsil.cytome",
+    use_rep="X_spatial", use_rep_spatial="X_spatial",
+    groupby="cell_type")
+```
+
+```text
+  - The weaker-partner test scores every gene: the cytome is read into memory (calculate_pvalues=False or test='matched-gene' keep it on disk)
+  - Calls (adjusted P < 0.05 within a sender-receiver pair): 249 in 35 of 194 tested pairs
+```
+
+`cosg_backend='stream'` asks for the expression to stay on disk, which
+this test cannot do, so with the default test it raises an error that
+names the two ways to keep the data on disk:
+
+- **Scores only**, `calculate_pvalues=False`. Cell type specificity is
+  then computed by streaming the expression from disk in chunks
+  (`cosg.run_cosg_cytome`), and no cells × genes matrix is built.
+- **The matched-gene test** of v0.15 and v0.16. Its background takes the
+  path too: it streams the per-gene statistics in one pass over the file
+  and then loads only the genes its tables need (the candidate pool and
+  the LR genes), and `runLARIS` streams the specificity.
 
 ```python
 bg = la.tl.prepareLRBackground("tonsil.cytome", lr_df,
                                use_rep_spatial="X_spatial")
+laris_lr, res_mg = la.tl.runLARIS(
+    lr_path, data="tonsil.cytome",
+    use_rep="X_spatial", use_rep_spatial="X_spatial",
+    groupby="cell_type", background=bg)
 ```
 
 ```text
@@ -82,23 +112,15 @@ bg = la.tl.prepareLRBackground("tonsil.cytome", lr_df,
   - done: 5,145 genes, support per pair up to 40,000 (floor 2.50e-05); 6 LR gene(s) with a truncated matched set
 ```
 
-Both arguments of `runLARIS` accept paths. Cell-type specificity is
-computed by streaming the expression from disk in chunks
-(`cosg.run_cosg_cytome`) — no cells × genes matrix is built:
+The default test calls 249 interactions at FDR < 0.05 (811 at FDR <
+0.10) and the matched-gene test 27 (138); the two tests ask different
+questions ([tutorial 07](07_significance_and_background.md#8-the-earlier-tests)).
+On 4 threads the default run took 17 seconds and the scores-only run
+12; the background took 58 seconds and the matched-gene run 115.
 
-```python
-laris_lr, res = la.tl.runLARIS(
-    lr_path, data="tonsil.cytome",
-    use_rep="X_spatial", use_rep_spatial="X_spatial",
-    groupby="cell_type", background=bg)
-```
-
-```text
-389,060 sender-receiver-LR rows; 48 at FDR<0.05, 131 at FDR<0.10
-```
-
-`cosg_backend='memory'` forces the in-memory path; `'auto'` streams only
-for cytome sources, so AnnData users see no change.
+`cosg_backend='memory'` forces the in-memory path; `'auto'` streams for
+cytome sources whenever the test allows it, so AnnData users see no
+change.
 
 ## 4. Read the LR scores back when needed
 
@@ -118,7 +140,7 @@ directly as `lr_data=`.
 
 ## 5. The guarantee
 
-The cytome path is not an approximation. The LR scores are bit-identical
+The cytome path is not an approximation. The LR scores are exactly equal
 to the AnnData path's:
 
 ```python
@@ -127,36 +149,53 @@ np.array_equal(lr_back.X.toarray(), lr_mem.X.toarray())
 ```
 
 ```text
-bit-identical to the AnnData path: True
+True
 ```
 
-So is the background (its matched sets and tables), and so are the
-results when the cell-type specificity is computed in memory:
+So are the results of the default test, which reads the cytome into
+memory:
+
+```python
+_, res_mem = la.tl.runLARIS(lr_mem, adata, use_rep="X_spatial",
+                            use_rep_spatial="X_spatial", groupby="cell_type")
+```
+
+Joined on sender, receiver and interaction, the two tables are exactly
+equal (missing values in the same places) on `interaction_score`,
+`p_value`, `p_value_fdr`, `ligand_rank`, `receptor_rank`, `support`,
+`in_family` and `test_status`, for all 389,060 rows; and so are those
+of the matched-gene test, with the background built from the
+file, when the cell type specificity is computed in memory:
 
 ```python
 bg_mem = la.tl.prepareLRBackground(adata, lr_df, use_rep_spatial="X_spatial")
-_, res_mem = la.tl.runLARIS(lr_mem, adata, use_rep="X_spatial",
-                            use_rep_spatial="X_spatial", groupby="cell_type",
-                            background=bg_mem)
-_, res_cy = la.tl.runLARIS(lr_path, data="tonsil.cytome", use_rep="X_spatial",
-                           use_rep_spatial="X_spatial", groupby="cell_type",
-                           background=bg, cosg_backend="memory")
+_, res_mem_mg = la.tl.runLARIS(lr_mem, adata, use_rep="X_spatial",
+                               use_rep_spatial="X_spatial", groupby="cell_type",
+                               background=bg_mem)
+_, res_cy_mg = la.tl.runLARIS(lr_path, data="tonsil.cytome", use_rep="X_spatial",
+                              use_rep_spatial="X_spatial", groupby="cell_type",
+                              background=bg, cosg_backend="memory")
 ```
 
-```text
-interaction_score, p_value, p_value_fdr, null_support: bitwise equal (389,060 rows)
-```
+on `interaction_score`, `p_value`, `p_value_fdr` and `null_support`.
 
-With the default `cosg_backend='auto'`, a cytome source streams the
-specificity from disk (`cosg.run_cosg_cytome`), which accumulates in
-float32. The scores then agree to float32 precision (here at most
-2.4e-7, relative 1.7e-6), so an exact tail count can move by one step:
-3 of 389,060 p-values differ by one step (2.5e-5). The FDR column and the calls,
-at FDR < 0.05 and < 0.10, are identical.
+Streamed specificity (scores only, or the matched-gene test with the
+default `cosg_backend='auto'`) is computed by `cosg.run_cosg_cytome`,
+which accumulates in float32. The scores then agree to float32
+precision, and the 200 highest-scoring rows are the same. With the
+matched-gene test, 6 of the 389,060 p-values and 13 adjusted p-values
+differ, the adjusted ones all above 0.65, and the calls at FDR < 0.05
+and < 0.10 are identical. The maximum absolute differences were
+approximately 1.23 × 10⁻⁷ for scores (relative 1.99 × 10⁻⁶),
+2.5001 × 10⁻⁵ for the six changed p-values and 4.523 × 10⁻⁴ for the 13
+changed adjusted p-values.
 
 ## 6. What it costs, measured
 
-Each path was run in its own process, so the peak memory is the process's
+These costs are those of `prepareLRInteraction` alone, measured with
+v0.16.1, which computes the same scores; they do not cover `runLARIS`,
+whose default test reads the whole expression matrix into memory
+([section 3](#3-run-laris-from-the-files)). Each path was run in its own process, so the peak memory is the process's
 own, not whatever was already resident:
 
 ```python
