@@ -589,3 +589,60 @@ class TestDistinctDefaultColours:
         plt.close(fig)
         expected = set(_distinct_colors(12))
         assert expected <= drawn
+
+
+@contextlib.contextmanager
+def _copy_on_write():
+    """pandas 3's behaviour on pandas 2: to_numpy() can return a read-only
+    view of the table (copy-on-write is always on from pandas 3)."""
+    if int(pd.__version__.split(".")[0]) >= 3:
+        yield
+    elif not hasattr(pd.options.mode, "copy_on_write"):
+        pytest.skip("this pandas has no copy-on-write mode")
+    else:
+        with pd.option_context("mode.copy_on_write", True):
+            yield
+
+
+class TestReadOnlyArraysFromPandas:
+    """CI on Python 3.12 (pandas 3.1) failed 28 tests of v0.17.1 with
+    "output array is read-only": the raw-P check wrote into a view that
+    pandas returned read-only."""
+
+    @staticmethod
+    def _tables():
+        t = pd.DataFrame({"p_value": [0.001, 0.02, 0.3, np.nan, 0.8],
+                          "p_value_fdr": [0.005, 0.05, 0.5, np.nan, 0.9],
+                          "in_family": [True, True, True, False, True]})
+        d = pd.DataFrame({"p_value": [0.04, 0.5, 0.7, 0.9],
+                          "p_value_fdr": [0.2, 0.6, 0.8, 0.9],
+                          "in_family": [True, True, True, True]})
+        return t, d
+
+    def test_decoy_fdr_and_report_under_copy_on_write(self):
+        t, d = self._tables()
+        ref_q = la.tl.decoyFDR(t, d)
+        ref_rep = la.tl.decoyReport(t, d, verbosity=0)
+        with _copy_on_write():
+            t2, d2 = self._tables()
+            q = la.tl.decoyFDR(t2, d2)
+            rep = la.tl.decoyReport(t2, d2, verbosity=0)
+            unchanged = self._tables()
+            pd.testing.assert_frame_equal(t2, unchanged[0])
+            pd.testing.assert_frame_equal(d2, unchanged[1])
+        pd.testing.assert_series_equal(q, ref_q)
+        assert rep == ref_rep
+        assert rep["n_rows"] == {"target": 4, "decoy": 4}
+        assert np.isnan(q.iloc[3]) and q.drop(index=3).notna().all()
+
+    @pytest.mark.parametrize("bad, message", [
+        (["0.1", "x", 0.3, np.nan, 0.8], "not P values"),
+        ([0.1, np.inf, 0.3, np.nan, 0.8], "not P values"),
+        ([0.1, 1.5, 0.3, np.nan, 0.8], "outside")])
+    def test_invalid_p_values_raise_under_copy_on_write(self, bad, message):
+        t, d = self._tables()
+        with _copy_on_write():
+            with pytest.raises(ValueError, match=message):
+                la.tl.decoyFDR(t.assign(p_value=bad), d)
+            with pytest.raises(ValueError, match=message):
+                la.tl.decoyReport(t.assign(p_value=bad), d, verbosity=0)

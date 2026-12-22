@@ -2116,10 +2116,11 @@ def _raw_p(res, p_col, name, require_finite=False):
     if p_col not in res.columns:
         raise ValueError(f"{name} has no column {p_col!r} of raw P values.")
     raw = res[p_col]
-    p = pd.to_numeric(raw, errors='coerce')
-    bad = (raw.notna() & p.isna()).to_numpy()
-    p = p.to_numpy(float)
-    bad |= np.isinf(p)
+    num = pd.to_numeric(raw, errors='coerce')
+    # No in-place writes: under copy-on-write (always on from pandas 3),
+    # to_numpy() can return a read-only view of the table.
+    p = num.to_numpy(dtype=float, copy=True)
+    bad = (raw.notna() & num.isna()).to_numpy() | np.isinf(p)
     if bad.any():
         raise ValueError(
             f"{name}[{p_col!r}] holds {int(bad.sum())} value(s) that are not "
