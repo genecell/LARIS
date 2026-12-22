@@ -2,7 +2,7 @@
 
 Markdown tutorials with executed code and embedded output figures: no
 website build needed, readable on GitHub, in an editor, or by a coding
-agent. Every number, table, and figure across all 9 tutorials was
+agent. Every number, table, and figure across all 11 tutorials was
 executed end to end with **LARIS v0.17.0** on the named public datasets.
 The memory and time scaling of `prepareLRInteraction` in tutorial 04
 dates from v0.16.1; v0.17.0 computes the same LR scores.
@@ -22,13 +22,16 @@ links remain stable.
 ## Track 1: Single-sample spatial LR analysis (start here)
 
 Start with `01` for the full pipeline, then `07` to understand what the
-p-value tests, followed by `08` and `05` for binned modalities, targeted
-panels, and registered histology overlays.
+p-value tests and `10` to read what an individual call rests on,
+followed by `08` and `05` for binned modalities, targeted panels, and
+registered histology overlays, and `11` for analyses without labels.
 
 | Tutorial | Dataset | Covers |
 |---|---|---|
 | [01: Core pipeline](01_laris_slidetags_tonsil.md) | Slide-tags human tonsil (Zenodo [10.5281/zenodo.19981287](https://doi.org/10.5281/zenodo.19981287)) | `prepareLRInteraction`, `runLARIS` and its default test, what a call is, spatial / dot / heatmap / network plots, Scanpy & COSG interoperability |
 | [07: Statistical significance](07_significance_and_background.md) | Slide-tags human tonsil | The weaker-partner test: what a call is and is not, partner ranks (`ligand_rank`, `receptor_rank`), `support` and `test_status`, adjustment within sender-receiver pairs, the p-value floor, runs on altered data and on random gene pairs, a rewired database as a measurement, the earlier tests and reproducing v0.16.2 |
+| [10: Reading a call](10_reading_a_call.md) | Slide-tags human tonsil | `traceLARIS`: which cells supply a call's spatial evidence (named, same-cell and other shares, effective cells, remarks); `spatialAssociation`: label-free shared territory, read against randomly paired genes; four calls read together |
+| [11: Without annotations](11_without_annotations.md) | Visium HD 16 µm mouse brain (10x); Xenium Prime 5K human skin (10x) | `runLARIS(by_celltype=False)`: the first table without labels; `spatialAssociation` for every pair, read against randomly paired genes; modules of LR maps (Emergene `identifyGeneModule`, as in Figure S1); labels compared afterwards; modules over a registered H&E |
 | [08: Across modalities](08_modalities.md) | Slide-tags tonsil, Visium HD 16 µm mouse brain (10x), Stereo-seq mouse embryo (MOSTA) | One pipeline across single-cell and binned technologies, genes suspected of collecting ribosomal RNA reads, `pair_breadth`, runtime cost at scale |
 | [05: Tissue image overlay](05_tissue_image_overlay.md) | Xenium Prime 5K human skin (10x) | Registering a post-hoc H&E affine transform, `specificity_reference='all'` on a 5K targeted panel, `plotCCCSpatial` histology overlays |
 
